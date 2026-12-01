@@ -37,10 +37,10 @@
 
 ## 4. 本地发布门禁
 
-以 `0.1.3` 为例，在 PowerShell 中验证标签和仓库版本：
+以 `0.2.0` 为例，在 PowerShell 中验证标签和仓库版本：
 
 ```powershell
-$env:RELEASE_TAG = "app-v0.1.3"
+$env:RELEASE_TAG = "app-v0.2.0"
 npm run release:check
 Remove-Item Env:RELEASE_TAG
 ```
@@ -118,8 +118,8 @@ xattr -dr com.apple.quarantine "/Applications/Mora.app"
 只有获得明确发布授权后，才创建并推送与仓库版本完全一致的标签：
 
 ```powershell
-git tag app-v0.1.3
-git push origin app-v0.1.3
+git tag app-v0.2.0
+git push origin app-v0.2.0
 ```
 
 也可以手动运行 `Publish Mora` workflow，并输入已经存在且与仓库版本完全一致的 `release_tag`。工作流始终检出该标签，避免手动触发时误用默认分支的其他提交。创建标签、推送标签和运行工作流都属于发布操作，需要明确授权。
