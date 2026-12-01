@@ -2,6 +2,8 @@
 
 import { createApp, defineComponent, h, nextTick, watch } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { listen } from "@tauri-apps/api/event";
+import type { AgentFrontendRequest, AgentFrontendResponse } from "./types/agent";
 import type { MdxMetadata, MdxNote, ResourceSaveData } from "./types/mdx";
 import type { MermaidDiagramSnapshot } from "./components/editor/mermaidPreview";
 import type { HistoryListItem, HistorySnapshot } from "./types/history";
@@ -325,7 +327,7 @@ async function mountApp(): Promise<HTMLElement> {
             mocks.invoke.mock.calls.some(([command]) => command === "has_ai_api_key"),
         ).toBe(true),
     );
-    findButton(host, "新建文档").click();
+    findButton(host, "新建 MDX").click();
     await vi.waitFor(() => expect(mocks.milkdown).toBeDefined());
     return host;
 }
@@ -570,6 +572,138 @@ describe("App 安全安装更新", () => {
         findButton(host, "保存并继续").click();
 
         await vi.waitFor(() => expect(mocks.updaterInstall).toHaveBeenCalledOnce());
+    });
+});
+
+describe("App Agent 章节审阅", () => {
+    it("仅在接受有效建议后更新正文，过期建议无法接受", async () => {
+        const preferencesKey = "mora.preferences.v1";
+        localStorage.setItem(
+            preferencesKey,
+            JSON.stringify({ agentAccessEnabled: true }),
+        );
+        try {
+            const host = await mountApp();
+            expect(host.querySelector(".agent-takeover-frame")).not.toBeNull();
+            expect(
+                host
+                    .querySelector(".agent-takeover-frame")
+                    ?.classList.contains("is-active"),
+            ).toBe(false);
+            const original = "# Target\n\nOriginal\n\n# Keep\n\nUnchanged\n";
+            mocks.milkdown!.emitUpdate(original);
+            await nextTick();
+            const event = "mora://agent-request";
+            const callback = vi
+                .mocked(listen)
+                .mock.calls.find(([name]) => name === event)?.[1];
+            if (!callback) throw new Error("Agent 事件未注册");
+            let requestNumber = 0;
+            async function dispatch(
+                method: AgentFrontendRequest["method"],
+                params: object,
+            ) {
+                const id = ++requestNumber;
+                const requestId = `review-ui-${id}`;
+                await callback!({
+                    event,
+                    id,
+                    payload: {
+                        method,
+                        params,
+                        requestId,
+                        dispatchToken: requestId,
+                        operationGeneration: 1,
+                    },
+                });
+                await nextTick();
+                const call = mocks.invoke.mock.calls.find(
+                    ([command, args]) =>
+                        command === "complete_agent_request" &&
+                        args.response.requestId === requestId,
+                );
+                return (call?.[1] as { response: AgentFrontendResponse }).response.result;
+            }
+            const items = await dispatch("listDocuments", {});
+            if (!Array.isArray(items) || items.length !== 1)
+                throw new Error("未找到测试文档");
+            const { id: documentId } = items[0];
+            const read = () => dispatch("readDocument", { documentId });
+            async function propose() {
+                const current = await read();
+                if (!current || !("liveRevision" in current))
+                    throw new Error("未取得测试文档版本");
+                expect(
+                    await dispatch("proposeSectionEdit", {
+                        documentId,
+                        sectionId: 0,
+                        baseLiveRevision: current.liveRevision,
+                        edit: {
+                            operation: "replace",
+                            oldText: "Original",
+                            newText: "Reviewed",
+                        },
+                    }),
+                ).toMatchObject({ status: "pendingReview" });
+                host.querySelector<HTMLDetailsElement>(".agent-section-review")!.open =
+                    true;
+            }
+
+            await propose();
+            expect(
+                host
+                    .querySelector(".agent-takeover-frame")
+                    ?.classList.contains("is-active"),
+            ).toBe(true);
+            expect(
+                host.querySelector(".agent-section-review pre")?.textContent,
+            ).toContain("+ Reviewed");
+            expect(await read()).toMatchObject({ content: original });
+            findButton(host, "拒绝修改").click();
+            await nextTick();
+            expect(host.querySelector(".agent-section-review")).toBeNull();
+            expect(
+                host
+                    .querySelector(".agent-takeover-frame")
+                    ?.classList.contains("is-active"),
+            ).toBe(false);
+            expect(await read()).toMatchObject({ content: original });
+
+            await propose();
+            const manual = `${original}\nManual edit\n`;
+            mocks.milkdown!.emitUpdate(manual);
+            await nextTick();
+            expect(await read()).toMatchObject({ content: manual });
+            expect(findButton(host, "接受修改").disabled).toBe(true);
+            findButton(host, "拒绝修改").click();
+            await nextTick();
+            expect(
+                host
+                    .querySelector(".agent-takeover-frame")
+                    ?.classList.contains("is-active"),
+            ).toBe(false);
+            expect(await read()).toMatchObject({ content: manual });
+
+            await propose();
+            expect(
+                host
+                    .querySelector(".agent-takeover-frame")
+                    ?.classList.contains("is-active"),
+            ).toBe(true);
+            findButton(host, "接受修改").click();
+            await nextTick();
+            expect(host.querySelector(".agent-section-review")).toBeNull();
+            expect(
+                host
+                    .querySelector(".agent-takeover-frame")
+                    ?.classList.contains("is-active"),
+            ).toBe(false);
+            expect(await read()).toMatchObject({
+                content: manual.replace("Original", "Reviewed"),
+            });
+        } finally {
+            localStorage.removeItem(preferencesKey);
+        }
     });
 });
 
@@ -1337,17 +1471,18 @@ describe("App 编辑器状态集成", () => {
     it("切换视图后聚焦新挂载的可编辑实例", async () => {
         const host = await mountApp();
         const initialMilkdown = mocks.milkdown;
+        expect(initialMilkdown?.focus).toHaveBeenCalledTimes(1);
 
         findButton(host, "仅源码").click();
         await nextTick();
-        expect(initialMilkdown?.focus).not.toHaveBeenCalled();
+        expect(initialMilkdown?.focus).toHaveBeenCalledTimes(1);
         expect(mocks.source?.focus).toHaveBeenCalledTimes(1);
 
         const source = mocks.source;
         findButton(host, "所见即所得").click();
         await nextTick();
         expect(source?.focus).toHaveBeenCalledTimes(1);
-        expect(mocks.milkdown?.focus).toHaveBeenCalledTimes(1);
+        expect(mocks.milkdown?.focus).toHaveBeenCalledTimes(2);
 
         findButton(host, "垂直双栏").click();
         await nextTick();

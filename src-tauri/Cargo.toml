@@ -75,6 +75,6 @@ libc = "0.2"
 lopdf = "0.42.0"
 
 [[bin]]
-name = "mora-agent"
+name = "mora-cli"
 path = "src/mora_agent_main.rs"
 required-features = ["agent-bin"]

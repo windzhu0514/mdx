@@ -36,6 +36,13 @@ describe("editor preferences", () => {
         savePreferences(storage, { ...DEFAULT_PREFERENCES, autoSave: true });
         expect(loadPreferences(storage).autoSave).toBe(true);
     });
+    it("旧偏好默认显示顶部工具栏，显式关闭后重启仍保留", () => {
+        const storage = memoryStorage('{"showToc":false}');
+        expect(loadPreferences(storage).showTopBar).toBe(true);
+        expect(normalizePreferences({ showTopBar: "false" }).showTopBar).toBe(true);
+        savePreferences(storage, { ...loadPreferences(storage), showTopBar: false });
+        expect(loadPreferences(storage).showTopBar).toBe(false);
+    });
     it("clamps numeric values and rejects unknown choices", () => {
         expect(
             normalizePreferences({

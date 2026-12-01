@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t } from "../i18n";
+import type { EditorCursorState } from "./editor/editorTypes";
 
 import { computed, ref } from "vue";
 
@@ -8,7 +9,9 @@ const props = defineProps<{
     statusMessage: string;
     progressMessage?: string;
     persistentMessage?: string;
+    cursor?: EditorCursorState | null;
     wordCount: number;
+    charCount?: number;
     workspaceVisible: boolean;
     outlineVisible: boolean;
     outlineAvailable: boolean;
@@ -20,6 +23,85 @@ const emit = defineEmits<{
     "dismiss-message": [];
 }>();
 const persistent = computed(() => props.errorMessage || props.persistentMessage || "");
+const totalCharCount = computed(() => props.charCount ?? props.wordCount);
+const hasSelection = computed(() =>
+    Boolean(props.cursor && props.cursor.selectedChars > 0),
+);
+const displayWordCount = computed(() => {
+    const current = props.cursor;
+    if (hasSelection.value && current && !current.allSelected) {
+        return current.selectedWords;
+    }
+    return props.wordCount;
+});
+const displayCharCount = computed(() => {
+    const current = props.cursor;
+    if (hasSelection.value && current && !current.allSelected) {
+        return current.selectedChars;
+    }
+    return totalCharCount.value;
+});
+const cursorLabel = computed(() => {
+    const current = props.cursor;
+    if (!current) return "";
+    if (current.selectedChars > 0) {
+        const lineUnit = current.selectedLines === 1 ? "line" : "lines";
+        if (current.allSelected) {
+            return t(
+                `${current.line}行${current.column}列（共 ${current.selectedLines} 行）`,
+                `Ln ${current.line}, Col ${current.column} (${current.selectedLines} ${lineUnit} total)`,
+            );
+        }
+        return t(
+            `${current.line}行${current.column}列（已选 ${current.selectedLines} 行）`,
+            `Ln ${current.line}, Col ${current.column} (${current.selectedLines} ${lineUnit} selected)`,
+        );
+    }
+    return t(
+        `${current.line}行${current.column}列`,
+        `Ln ${current.line}, Col ${current.column}`,
+    );
+});
+const cursorTitle = computed(() => {
+    const current = props.cursor;
+    if (!current) return "";
+    if (current.selectedChars > 0) {
+        const lineUnit = current.selectedLines === 1 ? "line" : "lines";
+        if (current.allSelected) {
+            return t(
+                `第 ${current.line} 行，第 ${current.column} 列，共 ${current.selectedLines} 行`,
+                `Line ${current.line}, Column ${current.column}, ${current.selectedLines} ${lineUnit} total`,
+            );
+        }
+        return t(
+            `第 ${current.line} 行，第 ${current.column} 列，已选 ${current.selectedLines} 行`,
+            `Line ${current.line}, Column ${current.column}, ${current.selectedLines} ${lineUnit} selected`,
+        );
+    }
+    return t(
+        `第 ${current.line} 行，第 ${current.column} 列`,
+        `Line ${current.line}, Column ${current.column}`,
+    );
+});
+const countLabel = computed(() =>
+    t(
+        `${displayWordCount.value} 字 ${displayCharCount.value} 字符`,
+        `${displayWordCount.value} ${displayWordCount.value === 1 ? "word" : "words"}, ${displayCharCount.value} ${displayCharCount.value === 1 ? "char" : "chars"}`,
+    ),
+);
+const countTitle = computed(() => {
+    const current = props.cursor;
+    if (hasSelection.value && current && !current.allSelected) {
+        return t(
+            `已选 ${displayWordCount.value} 字 ${displayCharCount.value} 字符 / 全文 ${props.wordCount} 字 ${totalCharCount.value} 字符`,
+            `${displayWordCount.value} ${displayWordCount.value === 1 ? "word" : "words"}, ${displayCharCount.value} ${displayCharCount.value === 1 ? "character" : "characters"} selected / ${props.wordCount} ${props.wordCount === 1 ? "word" : "words"}, ${totalCharCount.value} ${totalCharCount.value === 1 ? "character" : "characters"} total`,
+        );
+    }
+    return t(
+        `全文 ${props.wordCount} 字 ${totalCharCount.value} 字符`,
+        `${props.wordCount} ${props.wordCount === 1 ? "word" : "words"}, ${totalCharCount.value} ${totalCharCount.value === 1 ? "character" : "characters"} total`,
+    );
+});
 const displayMessage = computed(() =>
     [
         props.progressMessage,
@@ -87,7 +169,12 @@ defineExpose({ isDetailsOpen: () => messageDialog.value?.open ?? false });
             </div>
         </div>
         <div class="status-right">
-            <div class="status-cell">{{ wordCount }} {{ t("字", "characters") }}</div>
+            <div v-if="cursor" class="status-cell status-cursor" :title="cursorTitle">
+                {{ cursorLabel }}
+            </div>
+            <div class="status-cell status-counts" :title="countTitle">
+                {{ countLabel }}
+            </div>
         </div>
         <button
             type="button"
@@ -131,6 +218,10 @@ defineExpose({ isDetailsOpen: () => messageDialog.value?.open ?? false });
 </template>
 
 <style scoped>
+.status-cursor,
+.status-counts {
+    font-variant-numeric: tabular-nums;
+}
 .status-feedback {
     min-width: 0;
     width: 100%;

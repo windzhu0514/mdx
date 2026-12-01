@@ -23,7 +23,7 @@ use tokio::sync::{oneshot, Notify};
 #[test]
 fn parses_replace_without_accepting_inline_content() {
     let cli = Cli::try_parse_from([
-        "mora-agent",
+        "mora-cli",
         "replace",
         "doc-1",
         "--base-revision",
@@ -36,7 +36,7 @@ fn parses_replace_without_accepting_inline_content() {
 
     assert!(matches!(cli.command, Command::Replace { .. }));
     assert!(Cli::try_parse_from([
-        "mora-agent",
+        "mora-cli",
         "replace",
         "doc-1",
         "--base-revision",
@@ -65,7 +65,7 @@ async fn list_json_writes_one_record_to_stdout_without_diagnostics() {
     let client = AgentClient::connect_to(server.descriptor()).await.unwrap();
     let stdout = CaptureWriter::default();
     let stderr = CaptureWriter::default();
-    let cli = Cli::try_parse_from(["mora-agent", "list", "--json"]).unwrap();
+    let cli = Cli::try_parse_from(["mora-cli", "list", "--json"]).unwrap();
 
     let code = run_cli_with_io(
         cli,
@@ -94,7 +94,7 @@ async fn watch_jsonl_writes_one_compact_event_per_line_and_never_logs_content() 
     let client = AgentClient::connect_to(server.descriptor()).await.unwrap();
     let stdout = CaptureWriter::default();
     let stderr = CaptureWriter::default();
-    let cli = Cli::try_parse_from(["mora-agent", "watch", "--jsonl"]).unwrap();
+    let cli = Cli::try_parse_from(["mora-cli", "watch", "--jsonl"]).unwrap();
     let mut counts = server.subscribe_connection_counts();
     let task = tokio::spawn(run_cli_with_io(
         cli,
@@ -363,6 +363,7 @@ fn document_summary() -> AgentDocumentSummary {
         id: "doc-1".into(),
         path: None,
         title: "Profile".into(),
+        active: true,
         dirty: true,
         conflict: false,
         unavailable: false,
@@ -513,23 +514,24 @@ async fn successful_commands_keep_content_exclusive_to_read_output() {
                     AgentResult::Mutation(document_summary())
                 }
                 AgentRequestKind::Watch { .. } => AgentResult::Status(listening_status()),
+                other => panic!("unexpected CLI request: {other:?}"),
             }
         })
         .await;
     let client = AgentClient::connect_to(server.descriptor()).await.unwrap();
     let cases = vec![
         (
-            Cli::try_parse_from(["mora-agent", "status", "--json"]).unwrap(),
+            Cli::try_parse_from(["mora-cli", "status", "--json"]).unwrap(),
             Vec::new(),
             false,
         ),
         (
-            Cli::try_parse_from(["mora-agent", "list"]).unwrap(),
+            Cli::try_parse_from(["mora-cli", "list"]).unwrap(),
             Vec::new(),
             false,
         ),
         (
-            Cli::try_parse_from(["mora-agent", "read", "doc-1"]).unwrap(),
+            Cli::try_parse_from(["mora-cli", "read", "doc-1"]).unwrap(),
             Vec::new(),
             true,
         ),
@@ -540,7 +542,7 @@ async fn successful_commands_keep_content_exclusive_to_read_output() {
         ),
         (
             Cli::try_parse_from([
-                "mora-agent",
+                "mora-cli",
                 "save",
                 "doc-1",
                 "--base-revision",
@@ -609,7 +611,7 @@ async fn stable_errors_use_the_actual_output_path() {
         let stdout = CaptureWriter::default();
         let stderr = CaptureWriter::default();
         let code_result = run_cli_with_io(
-            Cli::try_parse_from(["mora-agent", "list", "--json"]).unwrap(),
+            Cli::try_parse_from(["mora-cli", "list", "--json"]).unwrap(),
             client,
             Cursor::new(Vec::new()),
             stdout.clone(),
@@ -667,7 +669,7 @@ async fn mcp_requires_process_stdio_and_console_entry_stays_gui_free() {
     let stdout = CaptureWriter::default();
     let stderr = CaptureWriter::default();
     let code = run_cli_with_io(
-        Cli::try_parse_from(["mora-agent", "mcp"]).unwrap(),
+        Cli::try_parse_from(["mora-cli", "mcp"]).unwrap(),
         AgentClient::connect_to(server.descriptor()).await.unwrap(),
         Cursor::new(Vec::new()),
         stdout.clone(),
@@ -802,7 +804,7 @@ async fn watch_backpressures_events_until_a_slow_stdout_write_releases() {
 fn replace_cli(document_id: &str, base_revision: &str, json: bool) -> Cli {
     Cli::try_parse_from(
         [
-            "mora-agent",
+            "mora-cli",
             "replace",
             document_id,
             "--base-revision",

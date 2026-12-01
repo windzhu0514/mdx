@@ -53,6 +53,8 @@ note.mdx
 
 ## 两种文档格式
 
+通过“文件 → 从模板新建”或欢迎页的“从模板新建”，可预览会议记录、技术笔记、日报和项目计划，选择 MDX 或 Markdown 后创建独立的新笔记。内置模板使用当前界面语言和本地日期；已有笔记和创建后的正文不会随界面语言切换而改写。模板笔记初始未保存，首次保存时选择文件位置。
+
 - **Markdown（`.md` / `.markdown`）**：直接打开、编辑并保存原文件，图片和附件保留为外部资源。源码保留完整 frontmatter；所见即所得和预览仅显示正文。
 - **Mora MDX（`.mdx`）**：正文、图片和附件封装在同一个 MDXNote 文件中。
 
@@ -103,18 +105,18 @@ Mora 不要求登录，也不会为了保存笔记而上传文档。AI 功能是
 
 ## 本地 Agent 接入
 
-本地 Agent 接入默认关闭。需要使用时，在 **设置 → Agent** 中显式开启“本地 Agent 接入”，并从同一页面复制安装后 `mora-agent` 的绝对路径。Mora 使用当前用户专属的本地 IPC（Windows Named Pipe；macOS/Linux 为 Unix Domain Socket），不是 HTTP 服务，不监听网络端口，也不需要常驻 daemon。
+本地 Agent 接入默认关闭。需要使用时，在 **设置 → Agent** 中显式开启“本地 Agent 接入”，并从同一页面复制安装后 `mora-cli` 的绝对路径。Mora 使用当前用户专属的本地 IPC（Windows Named Pipe；macOS/Linux 为 Unix Domain Socket），不是 HTTP 服务，不监听网络端口，也不需要常驻 daemon。
 
-CLI 与 MCP 共用同一个 Windows `mora-agent.exe` 或 macOS/Linux `mora-agent`；没有单独的 `mora-mcp` 程序。开启接入后可执行：
+CLI 与 MCP 共用同一个 Windows `mora-cli.exe` 或 macOS/Linux `mora-cli`；没有单独的 `mora-mcp` 程序。开启接入后可执行：
 
 ```text
-mora-agent status --json
-mora-agent list --json
-mora-agent read <document-id> --json
-mora-agent replace <document-id> --base-revision <revision> --content-file - --json
-mora-agent save <document-id> --base-revision <revision> --json
-mora-agent watch [<document-id>] --jsonl
-mora-agent mcp
+mora-cli status --json
+mora-cli list --json
+mora-cli read <document-id> --json
+mora-cli replace <document-id> --base-revision <revision> --content-file - --json
+mora-cli save <document-id> --base-revision <revision> --json
+mora-cli watch [<document-id>] --jsonl
+mora-cli mcp
 ```
 
 `list` 返回当前已打开文档及其不透明 `liveRevision`。`read` 读取 Mora 内存中的最新正文，包括尚未保存的编辑；`replace` 只有在 `base-revision` 仍为当前版本时才立即更新编辑器，并将文档标记为未保存，但不会自动写盘；只有显式 `save` 才保存。旧 revision 会被拒绝且不改变正文。`watch` 只输出文档 ID、revision、dirty 和来源等变更元数据，不输出正文。
@@ -127,14 +129,29 @@ MCP 使用 stdio，没有 URL 或端口。第三方 MCP 客户端配置应使用
 {
     "mcpServers": {
         "mora": {
-            "command": "<设置中显示的 mora-agent 绝对路径>",
+            "command": "<设置中显示的 mora-cli 绝对路径>",
             "args": ["mcp"]
         }
     }
 }
 ```
 
-首版 MCP 只提供 `mora_list_documents`、`mora_read_document`、`mora_replace_document` 和 `mora_save_document` 四个工具。Mora 不会自动修改 `PATH` 或第三方 MCP 配置。
+| MCP 工具                    | 用途                                                                                |
+| --------------------------- | ----------------------------------------------------------------------------------- |
+| `mora_list_documents`       | 列出已打开的文档标签页，`active` 标明当前标签页。                                   |
+| `mora_list_workspace`       | 返回 `documents` 和 `folders`。文档包含未保存草稿，文件夹为当前打开的工作区根目录。 |
+| `mora_read_document`        | 默认读取全文。`view` 可指定 `outline`、`section` 或 `selection`。                   |
+| `mora_propose_section_edit` | 提交指定章节的替换或追加建议，由用户在墨笺中审阅。                                  |
+| `mora_replace_document`     | 校验编辑版本后直接替换内存中的全文。                                                |
+| `mora_save_document`        | 校验编辑版本后保存当前正文到原文件。                                                |
+
+章节读取先用 `view: "outline"` 取得标题 `id` 和 `liveRevision`，随后传 `view: "section"`、`section_id` 和 `base_live_revision`。章节正文到下一个顶层 Markdown 标题为止，子标题有自己的章节。`view: "selection"` 仅适用于活动标签页，源码选区返回 `format: "markdown"`，所见即所得选区返回 `format: "text"`。
+
+章节建议传入 `document_id`、`section_id`、`base_live_revision` 和 `edit`。`edit` 可为 `{"operation":"replace","oldText":"原文","newText":"新文"}` 或 `{"operation":"append","content":"新增正文"}`。替换目标在所选章节内必须精确且唯一。建议工具返回 `pendingReview` 后，可在编辑区上方展开差异，同一时刻可审阅一条建议。接受时再次校验编辑版本，拒绝时丢弃建议。接受后正文变为待保存状态，并遵循当前自动保存设置。后台已打开的标签页可按文档 ID 读取、提交建议、替换和保存。工作区中尚未打开的文件需先在墨笺中打开。
+
+成功和操作错误提供 `structuredContent`，同时保留原有 JSON 文本响应。`mora_list_documents` 的 JSON 文本仍为数组，结构化响应将数组放在 `documents` 字段中。
+
+Mora 不会自动修改 `PATH` 或第三方 MCP 配置。
 
 安全与错误约定：IPC 仅允许同一系统用户访问；JSON/JSONL/MCP 数据只写 stdout，诊断写 stderr，日志不得包含文档正文。CLI 成功返回 `0`；通用错误为 `1`，Mora 未运行为 `2`，接入关闭为 `3`，revision 冲突为 `4`，磁盘冲突为 `5`，权限错误为 `6`。`replace` 或 `save` 的请求帧已完整写入 Mora 后，若在等待响应阶段返回 `TIMEOUT`，操作可能仍在 Mora 内继续并稍后完成，错误详情会标记 `outcomeUnknown: true`；该标记不适用于连接阶段或请求帧未完整写入时的 `TIMEOUT`。收到 `outcomeUnknown: true` 后，调用方必须重新 `read` 并核对 live/disk revision 后再决定是否重试，不能直接重复写入。
 
@@ -156,6 +173,16 @@ MCP 使用 stdio，没有 URL 或端口。第三方 MCP 客户端配置应使用
 - 支持 `mermaid` 围栏代码块中的流程与结构（流程图、状态图、类图、ER 图、需求图、C4、架构图、方块图）、时序与计划（时序图、甘特图、时间线、用户旅程图）和思维导图。仅源码模式保留源码；所见即所得、源码加只读预览和打印路径显示图表。
 - 提供宣白、墨黑、黛蓝、松青、绛红、藤紫六套主题和 `Ctrl+Shift+P` 命令面板；命令面板复用全部既有菜单操作。
 
+## 中文排版与文本清理
+
+“格式”菜单与命令面板提供三个显式的全文命令，适用于所见即所得、仅源码和垂直双栏：
+
+- **中文排版（全文）**：补充中文、日文与拉丁字母或数字之间的空格，将全角英文字母和数字转为半角，并转换邻接中文或日文的逗号、感叹号、问号、分号和冒号。例如 `学习API编程,共１００个` 转为 `学习 API 编程，共 100 个`。韩文词尾不添加空格，句点和引号保持原样。
+- **清理行尾空白（全文）**：删除行尾多余空格与制表符；换行前至少两个连续空格保留为两个空格，维持 Markdown 硬换行语义。
+- **合并多余空白行（全文）**：将连续多个空白行折叠为一个空白行，保留原有 LF 或 CRLF 换行风格。
+
+三个命令都保护完整的 YAML/TOML Frontmatter、围栏及缩进代码、内联代码、Markdown 链接和图片、HTML、公式及 Wiki 链接。排版规则按原始 Markdown 的位置修改正文，资源引用保持原样；命令等待编辑器结束当前 AI 操作后处理最新正文。命令不会自行保存文件，修改沿用当前文档的草稿、自动保存偏好和撤销/重做链路；没有变化时不会将文档标记为已修改。
+
 ## 自动更新
 
 正式桌面版启动后会静默检查一次更新，也可以通过“关于 → 检查更新”手动检查。发现新版本后，Mora 显示 GitHub Release 中的版本和说明；只有用户明确点击后才会下载，并在安装重启前逐一处理所有未保存文档。
@@ -171,7 +198,7 @@ npm install
 npm run tauri -- dev
 ```
 
-构建开发版 Windows 程序（生成同目录的 `mora.exe` 与 `mora-agent.exe`；macOS/Linux 的 Agent 文件名为 `mora-agent`）：
+构建开发版 Windows 程序（生成同目录的 `mora.exe` 与 `mora-cli.exe`；macOS/Linux 的 Agent 文件名为 `mora-cli`）：
 
 ```bash
 npm run build:exe

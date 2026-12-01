@@ -28,20 +28,17 @@ const WINDOWS_TARGET = "x86_64-pc-windows-msvc";
 const LINUX_TARGET = "x86_64-unknown-linux-gnu";
 
 test("derives platform-specific sidecar names and explicit Cargo arguments", () => {
-    assert.equal(
-        sidecarFileName(WINDOWS_TARGET),
-        "mora-agent-x86_64-pc-windows-msvc.exe",
-    );
+    assert.equal(sidecarFileName(WINDOWS_TARGET), "mora-cli-x86_64-pc-windows-msvc.exe");
     assert.equal(
         sidecarFileName("aarch64-apple-darwin"),
-        "mora-agent-aarch64-apple-darwin",
+        "mora-cli-aarch64-apple-darwin",
     );
     assert.deepEqual(cargoBuildArgs(LINUX_TARGET, false), [
         "build",
         "--manifest-path",
         "src-tauri/Cargo.toml",
         "--bin",
-        "mora-agent",
+        "mora-cli",
         "--features",
         "agent-bin",
         "--release",
@@ -53,7 +50,7 @@ test("derives platform-specific sidecar names and explicit Cargo arguments", () 
         "--manifest-path",
         "src-tauri/Cargo.toml",
         "--bin",
-        "mora-agent",
+        "mora-cli",
         "--features",
         "agent-bin",
         "--target",
@@ -82,7 +79,7 @@ test("rejects target paths and malformed triples before running commands", async
         assert.throws(() => cargoBuildArgs(target, false), /Invalid Rust target triple/);
     }
 
-    const rootDir = await createRepository("mora-agent-invalid-env-");
+    const rootDir = await createRepository("mora-cli-invalid-env-");
     const sentinel = join(rootDir, "outside-sentinel.txt");
     await writeFile(sentinel, "do-not-touch");
     let commandRan = false;
@@ -102,7 +99,7 @@ test("rejects target paths and malformed triples before running commands", async
 });
 
 test("supports an external Cargo target root containing spaces", async () => {
-    const rootDir = await createRepository("mora-agent-external-root-");
+    const rootDir = await createRepository("mora-cli-external-root-");
     const targetDir = await mkdtemp(join(tmpdir(), "mora cargo target "));
     const result = await prepareAgentSidecar({
         rootDir,
@@ -116,7 +113,7 @@ test("supports an external Cargo target root containing spaces", async () => {
             }
             if (command === "cargo") {
                 await writeExecutable(
-                    join(targetDir, WINDOWS_TARGET, "release", "mora-agent.exe"),
+                    join(targetDir, WINDOWS_TARGET, "release", "mora-cli.exe"),
                     "external-target-agent",
                 );
             }
@@ -126,15 +123,15 @@ test("supports an external Cargo target root containing spaces", async () => {
 
     assert.equal(
         result.compiledPath,
-        join(targetDir, WINDOWS_TARGET, "release", "mora-agent.exe"),
+        join(targetDir, WINDOWS_TARGET, "release", "mora-cli.exe"),
     );
     assert.equal(await readFile(result.nativePath, "utf8"), "external-target-agent");
 });
 
 test("rejects a binaries directory symlink without touching its external sentinel", async () => {
-    const rootDir = await createRepository("mora-agent-binaries-link-", false);
-    const externalDir = await mkdtemp(join(tmpdir(), "mora-agent-external-bin-"));
-    const externalSidecar = join(externalDir, "mora-agent-x86_64-pc-windows-msvc.exe");
+    const rootDir = await createRepository("mora-cli-binaries-link-", false);
+    const externalDir = await mkdtemp(join(tmpdir(), "mora-cli-external-bin-"));
+    const externalSidecar = join(externalDir, "mora-cli-x86_64-pc-windows-msvc.exe");
     await writeExecutable(externalSidecar, "external-sidecar");
     await createDirectoryLink(externalDir, join(rootDir, "src-tauri", "binaries"));
 
@@ -151,9 +148,9 @@ test("rejects a binaries directory symlink without touching its external sentine
 });
 
 test("rejects a target triple directory symlink without deleting outside the target root", async () => {
-    const rootDir = await createRepository("mora-agent-target-link-");
-    const externalDir = await mkdtemp(join(tmpdir(), "mora-agent-external-target-"));
-    const externalAgent = join(externalDir, "release", "mora-agent.exe");
+    const rootDir = await createRepository("mora-cli-target-link-");
+    const externalDir = await mkdtemp(join(tmpdir(), "mora-cli-external-target-"));
+    const externalAgent = join(externalDir, "release", "mora-cli.exe");
     await writeExecutable(externalAgent, "external-agent");
     const tripleDir = join(rootDir, "src-tauri", "target", WINDOWS_TARGET);
     await mkdir(dirname(tripleDir), { recursive: true });
@@ -189,12 +186,12 @@ test("builds the selected native target and prepares both documented outputs", a
                 "target",
                 WINDOWS_TARGET,
                 "release",
-                "mora-agent.exe",
+                "mora-cli.exe",
             );
             await writeExecutable(compiled, "fresh-agent");
             return success();
         }
-        return success("mora-agent help");
+        return success("mora-cli help");
     };
 
     const result = await prepareAgentSidecar({
@@ -223,10 +220,10 @@ test("builds the selected native target and prepares both documented outputs", a
 });
 
 test("removes stale outputs and propagates a Cargo build failure", async () => {
-    const rootDir = await createRepository("mora-agent-failure-");
+    const rootDir = await createRepository("mora-cli-failure-");
     const source = compiledPath(rootDir, WINDOWS_TARGET);
     const sidecar = sidecarPath(rootDir, WINDOWS_TARGET);
-    const native = join(rootDir, "src-tauri", "target", "release", "mora-agent.exe");
+    const native = join(rootDir, "src-tauri", "target", "release", "mora-cli.exe");
     await Promise.all([
         writeExecutable(source, "stale-source"),
         writeExecutable(sidecar, "stale-sidecar"),
@@ -250,10 +247,10 @@ test("removes stale outputs and propagates a Cargo build failure", async () => {
 });
 
 test("cleans exact stale artifacts when rustc cannot start", async () => {
-    const rootDir = await createRepository("mora-agent-rustc-spawn-");
+    const rootDir = await createRepository("mora-cli-rustc-spawn-");
     const source = compiledPath(rootDir, WINDOWS_TARGET);
     const sidecar = sidecarPath(rootDir, WINDOWS_TARGET);
-    const native = join(rootDir, "src-tauri", "target", "release", "mora-agent.exe");
+    const native = join(rootDir, "src-tauri", "target", "release", "mora-cli.exe");
     await Promise.all([
         writeExecutable(source, "stale-source"),
         writeExecutable(sidecar, "stale-sidecar"),
@@ -289,11 +286,11 @@ for (const [name, rustcResult, expectedError] of [
     ["empty", success("  \r\n"), /empty target triple/],
 ]) {
     test(`narrowly scans Agent artifacts after ${name} rustc host detection failure`, async () => {
-        const rootDir = await createRepository(`mora-agent-rustc-${name}-`);
+        const rootDir = await createRepository(`mora-cli-rustc-${name}-`);
         const targetRoot = join(rootDir, "src-tauri", "target");
         const windowsAgent = compiledPath(rootDir, WINDOWS_TARGET);
         const linuxAgent = compiledPath(rootDir, LINUX_TARGET);
-        const nativeAgent = join(targetRoot, "release", "mora-agent.exe");
+        const nativeAgent = join(targetRoot, "release", "mora-cli.exe");
         const unrelatedCargoBinary = join(
             targetRoot,
             WINDOWS_TARGET,
@@ -338,10 +335,10 @@ for (const [name, rustcResult, expectedError] of [
 }
 
 test("continues best-effort cleanup after the first unlink failure", async () => {
-    const rootDir = await createRepository("mora-agent-cleanup-once-");
+    const rootDir = await createRepository("mora-cli-cleanup-once-");
     const source = compiledPath(rootDir, WINDOWS_TARGET);
     const sidecar = sidecarPath(rootDir, WINDOWS_TARGET);
-    const native = join(rootDir, "src-tauri", "target", "release", "mora-agent.exe");
+    const native = join(rootDir, "src-tauri", "target", "release", "mora-cli.exe");
     await Promise.all([
         writeExecutable(source, "stale-source"),
         writeExecutable(sidecar, "stale-sidecar"),
@@ -385,10 +382,10 @@ test("continues best-effort cleanup after the first unlink failure", async () =>
 });
 
 test("reports persistent cleanup errors after removing every packagable stale artifact", async () => {
-    const rootDir = await createRepository("mora-agent-cleanup-persistent-");
+    const rootDir = await createRepository("mora-cli-cleanup-persistent-");
     const source = compiledPath(rootDir, WINDOWS_TARGET);
     const sidecar = sidecarPath(rootDir, WINDOWS_TARGET);
-    const native = join(rootDir, "src-tauri", "target", "release", "mora-agent.exe");
+    const native = join(rootDir, "src-tauri", "target", "release", "mora-cli.exe");
     await Promise.all([
         writeExecutable(source, "stale-source"),
         writeExecutable(sidecar, "stale-sidecar"),
@@ -423,7 +420,7 @@ test("reports persistent cleanup errors after removing every packagable stale ar
 });
 
 test("fails with the missing-file cause when Cargo omits the selected binary", async () => {
-    const rootDir = await createRepository("mora-agent-missing-");
+    const rootDir = await createRepository("mora-cli-missing-");
 
     await assert.rejects(
         prepareAgentSidecar({
@@ -434,7 +431,7 @@ test("fails with the missing-file cause when Cargo omits the selected binary", a
                 command === "rustc" ? success(WINDOWS_TARGET) : success(),
         }),
         (error) => {
-            assert.match(error.message, /Compiled mora-agent is missing/);
+            assert.match(error.message, /Compiled mora-cli is missing/);
             assert.equal(error.cause?.code, "ENOENT");
             return true;
         },
@@ -442,10 +439,10 @@ test("fails with the missing-file cause when Cargo omits the selected binary", a
 });
 
 test("check mode keeps every Agent artifact unchanged when rustc host detection fails", async () => {
-    const rootDir = await createRepository("mora-agent-check-rustc-");
+    const rootDir = await createRepository("mora-cli-check-rustc-");
     const source = compiledPath(rootDir, WINDOWS_TARGET);
     const sidecar = sidecarPath(rootDir, WINDOWS_TARGET);
-    const native = join(rootDir, "src-tauri", "target", "release", "mora-agent.exe");
+    const native = join(rootDir, "src-tauri", "target", "release", "mora-cli.exe");
     await Promise.all([
         writeExecutable(source, "source-before-rustc-failure"),
         writeExecutable(sidecar, "sidecar-before-rustc-failure"),
@@ -467,11 +464,11 @@ test("check mode keeps every Agent artifact unchanged when rustc host detection 
 });
 
 test("check mode keeps files unchanged when a controlled path is a junction", async () => {
-    const rootDir = await createRepository("mora-agent-check-path-", false);
+    const rootDir = await createRepository("mora-cli-check-path-", false);
     const source = compiledPath(rootDir, WINDOWS_TARGET);
     await writeExecutable(source, "source-before-path-failure");
-    const externalDir = await mkdtemp(join(tmpdir(), "mora-agent-check-external-"));
-    const externalSidecar = join(externalDir, "mora-agent-x86_64-pc-windows-msvc.exe");
+    const externalDir = await mkdtemp(join(tmpdir(), "mora-cli-check-external-"));
+    const externalSidecar = join(externalDir, "mora-cli-x86_64-pc-windows-msvc.exe");
     await writeExecutable(externalSidecar, "external-sidecar-before-check");
     await createDirectoryLink(externalDir, join(rootDir, "src-tauri", "binaries"));
     const before = await snapshotFiles([source, externalSidecar]);
@@ -490,10 +487,10 @@ test("check mode keeps files unchanged when a controlled path is a junction", as
 });
 
 test("check mode keeps unrelated and selected artifacts unchanged when one is missing", async () => {
-    const rootDir = await createRepository("mora-agent-wrong-target-");
+    const rootDir = await createRepository("mora-cli-wrong-target-");
     const missingSource = compiledPath(rootDir, WINDOWS_TARGET);
     const selectedSidecar = sidecarPath(rootDir, WINDOWS_TARGET);
-    const native = join(rootDir, "src-tauri", "target", "release", "mora-agent.exe");
+    const native = join(rootDir, "src-tauri", "target", "release", "mora-cli.exe");
     const linuxSource = compiledPath(rootDir, LINUX_TARGET);
     const linuxSidecar = sidecarPath(rootDir, LINUX_TARGET);
     await Promise.all([
@@ -518,17 +515,17 @@ test("check mode keeps unrelated and selected artifacts unchanged when one is mi
             runCommand: async (command) =>
                 command === "rustc" ? success(WINDOWS_TARGET) : success(),
         }),
-        /Compiled mora-agent is missing/,
+        /Compiled mora-cli is missing/,
     );
 
     await assertFilesUnchanged(before);
 });
 
 test("check mode keeps stale mismatched artifacts byte-for-byte unchanged", async () => {
-    const rootDir = await createRepository("mora-agent-stale-");
+    const rootDir = await createRepository("mora-cli-stale-");
     const source = compiledPath(rootDir, WINDOWS_TARGET);
     const sidecar = sidecarPath(rootDir, WINDOWS_TARGET);
-    const native = join(rootDir, "src-tauri", "target", "release", "mora-agent.exe");
+    const native = join(rootDir, "src-tauri", "target", "release", "mora-cli.exe");
     await Promise.all([
         writeExecutable(source, "fresh-agent"),
         writeExecutable(sidecar, "stale-agent"),
@@ -544,14 +541,14 @@ test("check mode keeps stale mismatched artifacts byte-for-byte unchanged", asyn
             runCommand: async (command) =>
                 command === "rustc" ? success(WINDOWS_TARGET) : success(),
         }),
-        /does not match the compiled mora-agent/,
+        /does not match the compiled mora-cli/,
     );
 
     await assertFilesUnchanged(before);
 });
 
 test("check mode keeps artifacts unchanged when executable permission validation fails", async () => {
-    const rootDir = await createRepository("mora-agent-check-permission-");
+    const rootDir = await createRepository("mora-cli-check-permission-");
     const source = compiledPath(rootDir, WINDOWS_TARGET);
     const sidecar = sidecarPath(rootDir, WINDOWS_TARGET);
     await Promise.all([
@@ -584,10 +581,10 @@ test("check mode keeps artifacts unchanged when executable permission validation
 });
 
 test("check mode keeps native artifacts unchanged when --help fails", async () => {
-    const rootDir = await createRepository("mora-agent-check-help-");
+    const rootDir = await createRepository("mora-cli-check-help-");
     const source = compiledPath(rootDir, WINDOWS_TARGET);
     const sidecar = sidecarPath(rootDir, WINDOWS_TARGET);
-    const native = join(rootDir, "src-tauri", "target", "release", "mora-agent.exe");
+    const native = join(rootDir, "src-tauri", "target", "release", "mora-cli.exe");
     await Promise.all([
         writeExecutable(source, "same-agent"),
         writeExecutable(sidecar, "same-agent"),
@@ -610,7 +607,7 @@ test("check mode keeps native artifacts unchanged when --help fails", async () =
 });
 
 test("check mode keeps artifacts unchanged after an injected top-level read failure", async () => {
-    const rootDir = await createRepository("mora-agent-check-read-");
+    const rootDir = await createRepository("mora-cli-check-read-");
     const source = compiledPath(rootDir, WINDOWS_TARGET);
     const sidecar = sidecarPath(rootDir, WINDOWS_TARGET);
     await Promise.all([
@@ -638,7 +635,7 @@ test("check mode keeps artifacts unchanged after an injected top-level read fail
 });
 
 test("check mode accepts matching artifacts without mutating them", async () => {
-    const rootDir = await createRepository("mora-agent-check-");
+    const rootDir = await createRepository("mora-cli-check-");
     const source = compiledPath(rootDir, LINUX_TARGET);
     const sidecar = sidecarPath(rootDir, LINUX_TARGET);
     await writeExecutable(source, "linux-agent");
@@ -659,9 +656,9 @@ test("check mode accepts matching artifacts without mutating them", async () => 
 });
 
 test("atomic copy replaces a raced target link without overwriting its external sentinel", async () => {
-    const rootDir = await createRepository("mora-agent-copy-target-link-");
+    const rootDir = await createRepository("mora-cli-copy-target-link-");
     const sidecar = sidecarPath(rootDir, WINDOWS_TARGET);
-    const externalDir = await mkdtemp(join(tmpdir(), "mora-agent-link-sentinel-"));
+    const externalDir = await mkdtemp(join(tmpdir(), "mora-cli-link-sentinel-"));
     const sentinel = join(externalDir, "sentinel.exe");
     await writeExecutable(sentinel, "external-sentinel");
     let cargoBuilt = false;
@@ -709,11 +706,11 @@ test("atomic copy replaces a raced target link without overwriting its external 
 });
 
 test("copy fails closed when its destination parent becomes a junction", async () => {
-    const rootDir = await createRepository("mora-agent-copy-parent-race-");
+    const rootDir = await createRepository("mora-cli-copy-parent-race-");
     const binariesRoot = join(rootDir, "src-tauri", "binaries");
     const backupRoot = join(rootDir, "src-tauri", "binaries-before-race");
     const sidecar = sidecarPath(rootDir, WINDOWS_TARGET);
-    const externalDir = await mkdtemp(join(tmpdir(), "mora-agent-copy-external-"));
+    const externalDir = await mkdtemp(join(tmpdir(), "mora-cli-copy-external-"));
     const externalSentinel = join(externalDir, "sentinel.txt");
     const externalSidecar = join(externalDir, sidecarFileName(WINDOWS_TARGET));
     await writeExecutable(externalSentinel, "external-sentinel");
@@ -766,12 +763,12 @@ test("copy fails closed when its destination parent becomes a junction", async (
 });
 
 test("cleanup revalidates a replaced parent immediately before unlink", async () => {
-    const rootDir = await createRepository("mora-agent-delete-parent-race-");
+    const rootDir = await createRepository("mora-cli-delete-parent-race-");
     const binariesRoot = join(rootDir, "src-tauri", "binaries");
     const backupRoot = join(rootDir, "src-tauri", "binaries-before-delete-race");
     const sidecar = sidecarPath(rootDir, WINDOWS_TARGET);
     await writeExecutable(sidecar, "controlled-stale-sidecar");
-    const externalDir = await mkdtemp(join(tmpdir(), "mora-agent-delete-external-"));
+    const externalDir = await mkdtemp(join(tmpdir(), "mora-cli-delete-external-"));
     const externalSidecar = join(externalDir, sidecarFileName(WINDOWS_TARGET));
     await writeExecutable(externalSidecar, "external-sentinel-sidecar");
     let parentReplaced = false;
@@ -802,7 +799,7 @@ test("cleanup revalidates a replaced parent immediately before unlink", async ()
 });
 
 test("atomic copy removes its exclusive temporary file when rename fails", async () => {
-    const rootDir = await createRepository("mora-agent-copy-temp-cleanup-");
+    const rootDir = await createRepository("mora-cli-copy-temp-cleanup-");
     const binariesRoot = join(rootDir, "src-tauri", "binaries");
 
     await assert.rejects(
@@ -851,7 +848,7 @@ function compiledPath(rootDir, target) {
         "target",
         target,
         "release",
-        target.includes("-windows-") ? "mora-agent.exe" : "mora-agent",
+        target.includes("-windows-") ? "mora-cli.exe" : "mora-cli",
     );
 }
 

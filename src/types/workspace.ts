@@ -9,6 +9,7 @@ export type RecentFileEntry = {
     title: string;
     lastOpenedAt: string;
     available: boolean;
+    kind?: "file" | "folder";
 };
 
 export type DiskRevision = {

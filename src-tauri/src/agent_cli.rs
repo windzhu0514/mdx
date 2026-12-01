@@ -16,7 +16,7 @@ const INPUT_READ_FAILED: &str = "INPUT_READ_FAILED";
 const REQUEST_ID_PLACEHOLDER: &str = "00000000-0000-0000-0000-000000000000";
 
 #[derive(Debug, Parser)]
-#[command(name = "mora-agent", about = "Mora local Agent command-line client")]
+#[command(name = "mora-cli", about = "Mora local Agent command-line client")]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -162,7 +162,12 @@ where
         ),
         Command::Read { document_id, json } => finish_request(
             client
-                .request(AgentRequestKind::ReadDocument { document_id })
+                .request(AgentRequestKind::ReadDocument {
+                    document_id,
+                    view: None,
+                    section_id: None,
+                    base_live_revision: None,
+                })
                 .await,
             json,
             stdout,
@@ -453,6 +458,10 @@ fn write_human_result(result: &AgentResult, stdout: &mut impl Write) -> Result<(
         AgentResult::Document(document) => write!(stdout, "{}", document.content).map_err(|_| ()),
         AgentResult::Mutation(document) => {
             writeln!(stdout, "{}\t{}", document.id, document.live_revision).map_err(|_| ())
+        }
+        AgentResult::Workspace(_) | AgentResult::Excerpt(_) | AgentResult::Proposal(_) => {
+            serde_json::to_writer(&mut *stdout, result).map_err(|_| ())?;
+            writeln!(stdout).map_err(|_| ())
         }
     }
 }

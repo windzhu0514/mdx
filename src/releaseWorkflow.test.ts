@@ -145,7 +145,7 @@ describe("GitHub Draft Release workflow", () => {
         ]);
     });
 
-    it("prepares the Linux mora-agent sidecar before Rust tests", () => {
+    it("prepares the Linux mora-cli sidecar before Rust tests", () => {
         const workflow = readRepositoryFile(".github/workflows/publish.yml");
         const verifyJob = workflow.slice(0, workflow.indexOf("\n    build:"));
         const prepareSidecar = "run: npm run prepare:agent";
@@ -159,7 +159,7 @@ describe("GitHub Draft Release workflow", () => {
         );
     });
 
-    it("prepares each target mora-agent sidecar before target-specific Rust checks", () => {
+    it("prepares each target mora-cli sidecar before target-specific Rust checks", () => {
         const workflow = readRepositoryFile(".github/workflows/publish.yml");
         const buildJob = workflow.slice(
             workflow.indexOf("\n    build:"),
@@ -191,7 +191,7 @@ describe("GitHub Draft Release workflow", () => {
         expect(buildJob).not.toContain(fetch + " --target");
     });
 
-    it("builds and bundles exactly one target-specific mora-agent sidecar", () => {
+    it("builds and bundles exactly one target-specific mora-cli sidecar", () => {
         const config = JSON.parse(
             readRepositoryFile("src-tauri/tauri.conf.json"),
         ) as ReleaseTauriConfig;
@@ -210,15 +210,15 @@ describe("GitHub Draft Release workflow", () => {
         expect(config.build.beforeBuildCommand).toBe(
             "npm run build && npm run prepare:agent && npm run prepare:notices",
         );
-        expect(config.bundle.externalBin).toEqual(["binaries/mora-agent"]);
+        expect(config.bundle.externalBin).toEqual(["binaries/mora-cli"]);
         expect(config.bundle.externalBin).not.toContain("binaries/mora-mcp");
         expect(cargoManifest).toMatch(/\[features\][\s\S]*agent-bin\s*=\s*\[\]/);
         expect(cargoManifest).toMatch(
-            /\[\[bin\]\][\s\S]*name\s*=\s*"mora-agent"[\s\S]*required-features\s*=\s*\["agent-bin"\]/,
+            /\[\[bin\]\][\s\S]*name\s*=\s*"mora-cli"[\s\S]*required-features\s*=\s*\["agent-bin"\]/,
         );
         expect(cargoManifest).toContain('path = "src/mora_agent_main.rs"');
-        expect(cargoManifest).not.toContain('path = "src/bin/mora-agent.rs"');
-        expect(gitignore).toContain("src-tauri/binaries/mora-agent-*");
+        expect(cargoManifest).not.toContain('path = "src/bin/mora-cli.rs"');
+        expect(gitignore).toContain("src-tauri/binaries/mora-cli-*");
         expect(gitignore).not.toMatch(/^src-tauri\/binaries\/$/m);
         expect(workflow).toContain(sidecarCheck);
         expect(workflow.indexOf(sidecarCheck)).toBeGreaterThan(

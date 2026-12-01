@@ -5,7 +5,10 @@ import { codeBlockConfig } from "@milkdown/kit/component/code-block";
 import { imageBlockConfig } from "@milkdown/kit/component/image-block";
 import { inlineImageConfig } from "@milkdown/kit/component/image-inline";
 import { linkTooltipConfig } from "@milkdown/kit/component/link-tooltip";
-import { placeholderConfig } from "@milkdown/crepe/feature/placeholder";
+import {
+    placeholderConfig,
+    type PlaceholderFeatureConfig,
+} from "@milkdown/crepe/feature/placeholder";
 import { EditorState } from "@codemirror/state";
 import { t } from "../../i18n";
 
@@ -95,6 +98,29 @@ export function editorLanguageConfig(): NonNullable<CrepeConfig["featureConfigs"
         },
     });
     return {
+        "top-bar": {
+            headingOptions: [
+                {
+                    level: null,
+                    get label() {
+                        return t("段落", "Paragraph");
+                    },
+                },
+                ...[
+                    "一级标题",
+                    "二级标题",
+                    "三级标题",
+                    "四级标题",
+                    "五级标题",
+                    "六级标题",
+                ].map((title, index) => ({
+                    level: index + 1,
+                    get label() {
+                        return t(title, `Heading ${index + 1}`);
+                    },
+                })),
+            ],
+        },
         placeholder: {
             get text() {
                 return t("开始写作…", "Start writing…");
@@ -177,12 +203,16 @@ export function editorLanguageConfig(): NonNullable<CrepeConfig["featureConfigs"
 
 // 公开配置上下文更新文案；不替换正文、选区或历史插件。
 export function applyEditorLanguage(ctx: Ctx) {
-    ctx.update(placeholderConfig.key, (prev) => ({
-        ...prev,
-        get text() {
-            return t("开始写作…", "Start writing…");
-        },
-    }));
+    // Crepe bundles its own slice symbol; the feature export shares its registered name.
+    ctx.update(
+        placeholderConfig.key.name,
+        (prev: Required<PlaceholderFeatureConfig>) => ({
+            ...prev,
+            get text() {
+                return t("开始写作…", "Start writing…");
+            },
+        }),
+    );
     ctx.update(codeBlockConfig.key, (prev) => ({
         ...prev,
         get copyText() {

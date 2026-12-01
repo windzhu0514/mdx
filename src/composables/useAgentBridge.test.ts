@@ -48,7 +48,7 @@ const enabledStatus: AgentBridgeStatus = {
     ...disabledStatus,
     enabled: true,
     listening: true,
-    cliPath: "C:\\Program Files\\Mora\\mora-agent.exe",
+    cliPath: "C:\\Program Files\\Mora\\mora-cli.exe",
 };
 
 function completeResponses() {
@@ -205,6 +205,162 @@ describe("useAgentBridge", () => {
         );
         expect(runtime.content).toBe("agent content");
         expect(onMutation).toHaveBeenCalledWith(runtime.id);
+        bridge.dispose();
+    });
+
+    it("lists open tabs and folders, and reads the background tab's outline and section", async () => {
+        const session = useDocumentSession(false);
+        const background = session.newDocument();
+        session.updateContent(background.id, "# First\n\nSection body\n\n## Next\nOther");
+        const active = session.newDocument();
+        session.folders.value = [
+            {
+                path: "C:/notes",
+                name: "notes",
+                unavailable: false,
+                error: null,
+                entries: [],
+                entryCount: 0,
+                truncated: false,
+                index: {
+                    discovered: 0,
+                    indexed: 0,
+                    unchanged: 0,
+                    removed: 0,
+                    failed: [],
+                    truncated: false,
+                },
+            },
+        ];
+        const bridge = useAgentBridge({
+            desktop: true,
+            enabled: ref(true),
+            session,
+            saveDocument: vi.fn(),
+            onMutation: vi.fn(),
+            getSelection: () => ({ content: "selected", format: "text" }),
+        });
+        await waitForBridge();
+        await request({ requestId: "workspace", method: "listWorkspace", params: {} });
+        await request({
+            requestId: "outline",
+            method: "readDocument",
+            params: { documentId: background.id, view: "outline" },
+        });
+        await request({
+            requestId: "section",
+            method: "readDocument",
+            params: {
+                documentId: background.id,
+                view: "section",
+                sectionId: 0,
+                baseLiveRevision: background.liveRevision,
+            },
+        });
+        await request({
+            requestId: "active-selection",
+            method: "readDocument",
+            params: { documentId: active.id, view: "selection" },
+        });
+        await request({
+            requestId: "background-selection",
+            method: "readDocument",
+            params: { documentId: background.id, view: "selection" },
+        });
+
+        expect(completeResponses()).toMatchObject([
+            {
+                result: {
+                    documents: [
+                        { id: background.id, active: false },
+                        { id: active.id, active: true },
+                    ],
+                    folders: [{ name: "notes", path: "C:/notes", unavailable: false }],
+                },
+            },
+            {
+                result: {
+                    view: "outline",
+                    headings: [
+                        { id: 0, level: 1, text: "First" },
+                        { level: 2, text: "Next" },
+                    ],
+                },
+            },
+            { result: { view: "section", content: "\nSection body\n\n" } },
+            { result: { view: "selection", content: "selected", format: "text" } },
+            { error: { code: "DOCUMENT_NOT_ACTIVE" } },
+        ]);
+        bridge.dispose();
+    });
+
+    it("stages, rejects and accepts edits without switching tabs, and rechecks the revision", async () => {
+        const session = useDocumentSession(false);
+        const target = session.newDocument();
+        const original = "# Target\n\nOld text\n\n# Other\nKeep\n";
+        session.updateContent(target.id, original);
+        const active = session.newDocument();
+        const saveDocument = vi.fn();
+        const onMutation = vi.fn();
+        const bridge = useAgentBridge({
+            desktop: true,
+            enabled: ref(true),
+            session,
+            saveDocument,
+            onMutation,
+        });
+        await waitForBridge();
+
+        const propose = (id: string) =>
+            request({
+                requestId: id,
+                method: "proposeSectionEdit",
+                params: {
+                    documentId: target.id,
+                    sectionId: 0,
+                    baseLiveRevision: target.liveRevision,
+                    edit: {
+                        operation: "replace",
+                        oldText: "Old text",
+                        newText: "New text",
+                    },
+                },
+            });
+        const revision = target.liveRevision;
+        await propose("reject");
+        expect(completeResponses()[0]).toMatchObject({
+            result: { status: "pendingReview" },
+        });
+        expect(target.content).toBe(original);
+        expect(target.liveRevision).toBe(revision);
+        expect(saveDocument).not.toHaveBeenCalled();
+        expect(onMutation).not.toHaveBeenCalled();
+        await propose("busy");
+        expect(completeResponses()[1]).toMatchObject({
+            error: { code: "REVIEW_PENDING" },
+        });
+        bridge.dismissReview(bridge.pendingReview.value!.proposalId);
+        expect(target.content).toBe(original);
+        expect(bridge.pendingReview.value).toBeNull();
+
+        await propose("stale");
+        session.updateContent(target.id, original + "Manual edit\n");
+        const staleId = bridge.pendingReview.value!.proposalId;
+        expect(bridge.acceptReview(staleId)).toMatchObject({ code: "REVISION_CONFLICT" });
+        expect(target.content).toBe(original + "Manual edit\n");
+        bridge.dismissReview(staleId);
+
+        await propose("accept");
+        expect(
+            bridge.acceptReview(bridge.pendingReview.value!.proposalId),
+        ).toBeUndefined();
+        expect(target.content).toBe(
+            original.replace("Old text", "New text") + "Manual edit\n",
+        );
+        expect(session.activeDocument.value?.id).toBe(active.id);
+        expect(bridge.pendingReview.value).toBeNull();
+        expect(onMutation).toHaveBeenCalledExactlyOnceWith(target.id);
+        expect(saveDocument).not.toHaveBeenCalled();
         bridge.dispose();
     });
 
@@ -739,6 +895,111 @@ describe("useAgentBridge", () => {
             expect(completeResponses()).toHaveLength(responsesBefore);
         } finally {
             timeoutSpy.mockRestore();
+            bridge.dispose();
+        }
+    });
+
+    it("tracks active takeover state across requests, pending reviews, and disable transitions", async () => {
+        const session = useDocumentSession(false);
+        const runtime = session.newDocument();
+        session.updateContent(runtime.id, "# Title\n\nBody\n");
+        const enabled = ref(true);
+        const bridge = useAgentBridge({
+            desktop: true,
+            enabled,
+            session,
+            saveDocument: vi.fn(),
+            onMutation: vi.fn(),
+        });
+
+        try {
+            await waitForBridge();
+            expect(bridge.active.value).toBe(false);
+
+            vi.useFakeTimers({ shouldAdvanceTime: false });
+
+            await request({
+                requestId: "active-list-1",
+                method: "listDocuments",
+                params: {},
+            });
+            expect(bridge.active.value).toBe(true);
+
+            vi.advanceTimersByTime(4_000);
+            expect(bridge.active.value).toBe(true);
+
+            await request({
+                requestId: "active-list-2",
+                method: "listDocuments",
+                params: {},
+            });
+            vi.advanceTimersByTime(5_999);
+            expect(bridge.active.value).toBe(true);
+            vi.advanceTimersByTime(1);
+            expect(bridge.active.value).toBe(false);
+
+            await request({
+                requestId: "active-propose-dismiss",
+                method: "proposeSectionEdit",
+                params: {
+                    documentId: runtime.id,
+                    sectionId: 0,
+                    baseLiveRevision: runtime.liveRevision,
+                    edit: { operation: "replace", oldText: "Body", newText: "Updated" },
+                },
+            });
+            expect(bridge.pendingReview.value).not.toBeNull();
+            expect(bridge.active.value).toBe(true);
+
+            vi.advanceTimersByTime(10_000);
+            expect(bridge.active.value).toBe(true);
+
+            bridge.dismissReview(bridge.pendingReview.value!.proposalId);
+            expect(bridge.active.value).toBe(false);
+
+            await request({
+                requestId: "active-propose-accept",
+                method: "proposeSectionEdit",
+                params: {
+                    documentId: runtime.id,
+                    sectionId: 0,
+                    baseLiveRevision: runtime.liveRevision,
+                    edit: { operation: "replace", oldText: "Body", newText: "Accepted" },
+                },
+            });
+            expect(bridge.active.value).toBe(true);
+            expect(
+                bridge.acceptReview(bridge.pendingReview.value!.proposalId),
+            ).toBeUndefined();
+            expect(bridge.active.value).toBe(false);
+
+            await request({
+                requestId: "active-propose-disable",
+                method: "proposeSectionEdit",
+                params: {
+                    documentId: runtime.id,
+                    sectionId: 0,
+                    baseLiveRevision: runtime.liveRevision,
+                    edit: {
+                        operation: "replace",
+                        oldText: "Accepted",
+                        newText: "Blocked",
+                    },
+                },
+            });
+            expect(bridge.active.value).toBe(true);
+
+            enabled.value = false;
+            await nextTick();
+            expect(bridge.active.value).toBe(false);
+
+            await request({
+                requestId: "active-while-disabled",
+                method: "listDocuments",
+                params: {},
+            });
+            expect(bridge.active.value).toBe(false);
+        } finally {
             bridge.dispose();
         }
     });

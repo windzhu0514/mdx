@@ -158,10 +158,7 @@ summary {
     padding: 6px 0 12px;
 }
 
-.workspace-section + .workspace-section {
-    margin-top: 10px;
-}
-
+.workspace-section + .workspace-section,
 .workspace-section + .workspace-tree-composite,
 .workspace-tree-composite + .workspace-section {
     margin-top: 10px;
@@ -180,26 +177,39 @@ summary {
     flex-direction: column;
 }
 
-.workspace-empty {
-    padding: 4px 12px;
-    color: var(--color-text-muted);
-    font-size: 12px;
-    line-height: 1.6;
+.workspace-open-actions {
+    display: grid;
+    gap: 2px;
+    padding: 0 6px;
 }
 
-.workspace-empty button {
-    min-height: 30px;
-    padding: 4px 10px;
-    border: 1px solid var(--color-border);
+.workspace-open-actions button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    padding: 4px 8px;
+    border: 0;
     border-radius: var(--radius-sm);
-    background: var(--color-bg-surface);
+    background: transparent;
     color: var(--color-text-main);
+    font-size: 12px;
+    text-align: start;
     cursor: pointer;
 }
 
-.workspace-empty button:hover,
-.workspace-welcome-actions button:not(.primary):hover {
-    border-color: var(--color-hover-border);
+.workspace-open-actions svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    fill: none;
+    stroke: var(--color-text-muted);
+    stroke-width: 1.25;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.workspace-open-actions button:hover {
     background: var(--color-bg-control-hover);
 }
 
@@ -238,10 +248,26 @@ summary {
 }
 
 .workspace-disclosure {
-    width: 11px;
-    flex: 0 0 11px;
+    display: grid;
+    place-items: center;
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
     color: var(--color-text-muted);
-    text-align: center;
+}
+
+.workspace-disclosure svg {
+    width: 14px;
+    height: 14px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.workspace-tree-row[aria-expanded="true"] .workspace-disclosure svg {
+    transform: rotate(90deg);
 }
 
 .workspace-name {
@@ -292,6 +318,11 @@ summary {
 .workspace-row-action:hover {
     color: var(--color-text-main);
     background: var(--color-bg-control-hover);
+}
+
+.workspace-row-action:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: -2px;
 }
 
 .workspace-resize-handle {
@@ -576,6 +607,16 @@ summary {
     transform-origin: top left;
 }
 
+.menu-group > .menu-popup::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 100%;
+    /* Cover the 8px gap and top border to keep hover continuous from summary to popup. */
+    height: 9px;
+}
+
 @keyframes popup-fade {
     from {
         opacity: 0;
@@ -644,6 +685,19 @@ summary {
     text-overflow: ellipsis;
     white-space: nowrap;
     text-align: right;
+}
+
+.menu-popup button .about-version {
+    flex: 0 0 auto;
+    margin-left: 12px;
+    color: var(--color-text-muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
+}
+
+.menu-popup button:hover:not(:disabled) .about-version {
+    color: currentColor;
 }
 
 .menu-divider {
@@ -785,8 +839,11 @@ summary {
 }
 
 .note-panel[aria-busy="true"] {
-    opacity: 0.6;
     pointer-events: none;
+}
+
+.note-panel[aria-busy="true"]:not(.note-panel--saving) {
+    opacity: 0.6;
     filter: blur(1px);
 }
 
@@ -794,63 +851,147 @@ summary {
     display: grid;
     flex: 1;
     min-width: 0;
+    overflow-y: auto;
     place-items: center;
-    padding: 32px;
+    align-items: safe center;
+    padding: clamp(16px, 4vw, 32px);
     background: var(--color-bg-base);
 }
 
-.workspace-welcome-card {
-    width: min(440px, 100%);
-    padding: 32px;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-    background: var(--color-bg-surface);
-    box-shadow: var(--shadow-md);
-    text-align: center;
+.workspace-welcome-content {
+    width: min(460px, 100%);
 }
 
-.workspace-welcome-eyebrow {
-    margin: 0 0 8px;
-    color: var(--color-primary);
-    font-size: 13px;
-    font-weight: 600;
-}
-
-.workspace-welcome-card h1 {
-    margin: 0;
+.workspace-welcome-content h1 {
+    margin: 0 0 16px;
     font-size: 24px;
 }
 
-.workspace-welcome-card > p:not(.workspace-welcome-eyebrow) {
-    margin: 12px 0 24px;
+.workspace-welcome-formats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+    gap: 10px;
+}
+
+.workspace-welcome-format {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+    min-width: 0;
+    padding: 14px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-surface);
+    color: var(--color-text-main);
+    text-align: start;
+    cursor: pointer;
+}
+
+.workspace-welcome-format strong {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.workspace-welcome-format span {
     color: var(--color-text-muted);
-    line-height: 1.6;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.workspace-welcome-format:hover {
+    border-color: var(--color-primary);
+    background: var(--color-primary-soft);
 }
 
 .workspace-welcome-actions {
     display: flex;
     flex-wrap: wrap;
-    justify-content: center;
-    gap: 8px;
+    margin-top: 10px;
+    gap: 2px 6px;
 }
 
 .workspace-welcome-actions button {
-    padding: 8px 14px;
-    border: 1px solid var(--color-border);
+    min-height: 32px;
+    padding: 4px 8px;
+    border: 0;
     border-radius: var(--radius-sm);
-    background: var(--color-bg-surface);
-    color: var(--color-text-main);
+    background: transparent;
+    color: var(--color-text-muted);
+    font-size: 12px;
     cursor: pointer;
 }
 
-.workspace-welcome-actions button.primary {
-    border-color: var(--color-primary);
-    background: var(--color-primary);
-    color: var(--color-on-primary);
+.workspace-welcome-actions button:hover {
+    background: var(--color-bg-control-hover);
+    color: var(--color-text-main);
 }
 
-.workspace-welcome-actions button.primary:hover {
-    box-shadow: 0 0 0 3px var(--color-primary-soft);
+.workspace-welcome-recent {
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--color-border);
+}
+
+.workspace-welcome-recent-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.workspace-welcome-recent h2 {
+    margin: 0;
+    font-size: 13px;
+}
+
+.workspace-welcome-recent ul {
+    margin: 4px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.workspace-welcome-recent button {
+    min-height: 28px;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-text-muted);
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.workspace-welcome-recent li button {
+    display: block;
+    width: 100%;
+    overflow: hidden;
+    color: var(--color-text-main);
+    text-align: start;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workspace-welcome-recent svg {
+    width: 14px;
+    height: 14px;
+    margin-inline-end: 6px;
+    vertical-align: -2px;
+    fill: none;
+    stroke: var(--color-text-muted);
+    stroke-width: 1.25;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.workspace-welcome-recent button:hover:not(:disabled) {
+    background: var(--color-bg-control-hover);
+    color: var(--color-text-main);
+}
+
+.workspace-open-actions button:focus-visible,
+.workspace-welcome button:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
 }
 
 /* Editor Container */
@@ -1040,16 +1181,6 @@ summary {
     gap: 8px;
     white-space: nowrap;
     font-weight: 500;
-}
-
-.status-cell + .status-cell::before {
-    content: "";
-    display: block;
-    width: 4px;
-    height: 4px;
-    border-radius: 50%;
-    background: var(--color-text-muted);
-    opacity: 0.3;
 }
 
 .status {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { appName, t, type LanguagePreference } from "../i18n";
+import { t, type LanguagePreference } from "../i18n";
 
 import { computed, nextTick, ref, watch } from "vue";
 import type {
@@ -45,7 +45,7 @@ const categories: Array<{
     id: SettingsCategory;
     label: string;
     eyebrow: string;
-    description: string;
+    description?: string;
 }> = [
     {
         id: "appearance",
@@ -95,12 +95,6 @@ const categories: Array<{
         label: "Agent",
         get eyebrow() {
             return t("本地自动化", "Local automation");
-        },
-        get description() {
-            return t(
-                "显式授权同一用户下的本地工具访问当前打开的文档。",
-                "Allow local tools running as the same user to access open documents.",
-            );
         },
     },
 ];
@@ -185,7 +179,6 @@ function fontLabel(font: FontOption | CodeFontOption) {
                     {{ t("返回编辑器", "Back to editor") }}
                 </button>
                 <div>
-                    <span class="settings-product-name">{{ appName }}</span>
                     <h1 id="settings-title">{{ t("偏好设置", "Preferences") }}</h1>
                 </div>
             </header>
@@ -208,14 +201,6 @@ function fontLabel(font: FontOption | CodeFontOption) {
                     <option value="en">English</option>
                 </select>
             </label>
-            <p class="settings-language-hint">
-                {{
-                    t(
-                        "界面语言立即生效。部分编辑器 AI 提示需重启应用后更新。",
-                        "The interface updates immediately. Some editor AI labels update after restarting the app.",
-                    )
-                }}
-            </p>
             <nav
                 class="settings-nav"
                 :aria-label="t('偏好设置分类', 'Preferences categories')"
@@ -237,7 +222,9 @@ function fontLabel(font: FontOption | CodeFontOption) {
             <header class="settings-content-header">
                 <p class="panel-eyebrow">{{ activeCategoryInfo.eyebrow }}</p>
                 <h2 :id="`${activeCategory}-title`">{{ activeCategoryInfo.label }}</h2>
-                <p>{{ activeCategoryInfo.description }}</p>
+                <p v-if="activeCategoryInfo.description">
+                    {{ activeCategoryInfo.description }}
+                </p>
             </header>
 
             <div
@@ -473,6 +460,27 @@ function fontLabel(font: FontOption | CodeFontOption) {
                 <label class="setting-check">
                     <input
                         type="checkbox"
+                        :aria-label="t('显示顶部工具栏', 'Show top toolbar')"
+                        :checked="preferences.showTopBar"
+                        @change="
+                            emit('update', {
+                                showTopBar: ($event.target as HTMLInputElement).checked,
+                            })
+                        "
+                    />
+                    <span>
+                        <strong>{{ t("显示顶部工具栏", "Show top toolbar") }}</strong>
+                        <small>{{
+                            t(
+                                "在所见即所得编辑区顶部显示常用格式工具。",
+                                "Show formatting tools at the top of the visual editor.",
+                            )
+                        }}</small>
+                    </span>
+                </label>
+                <label class="setting-check">
+                    <input
+                        type="checkbox"
                         :checked="preferences.showToc"
                         @change="
                             emit('update', {
@@ -626,8 +634,8 @@ function fontLabel(font: FontOption | CodeFontOption) {
                             {{
                                 agentStatus.cliPath ??
                                 t(
-                                    "当前安装未提供 mora-agent CLI",
-                                    "This installation does not include the mora-agent CLI",
+                                    "当前安装未提供 mora-cli",
+                                    "This installation does not include mora-cli",
                                 )
                             }}
                         </dd>

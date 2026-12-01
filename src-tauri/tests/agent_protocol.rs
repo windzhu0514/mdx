@@ -87,6 +87,7 @@ fn server_messages_use_the_stable_response_and_event_shapes() {
         id: "doc-1".into(),
         path: None,
         title: "Untitled".into(),
+        active: true,
         dirty: true,
         conflict: false,
         unavailable: false,
@@ -119,6 +120,32 @@ fn server_messages_use_the_stable_response_and_event_shapes() {
     assert_eq!(response["result"]["content"], "unsaved content");
     assert_eq!(event["type"], "event");
     assert_eq!(event["source"], "agent");
+}
+
+#[test]
+fn result_with_disk_revision_deserializes_the_way_the_window_reports_it() {
+    let json = serde_json::json!({
+        "requestId": "req-1",
+        "dispatchToken": "dispatch-1-0",
+        "operationGeneration": 1,
+        "result": [{
+            "id": "doc-1",
+            "path": "C:/notes/a.md",
+            "title": "a",
+            "dirty": false,
+            "conflict": false,
+            "unavailable": false,
+            "liveRevision": "session:6",
+            "diskRevision": { "path": "C:/notes/a.md", "modifiedAtMs": 1_764_000_000_000_u64, "size": 12 }
+        }]
+    });
+
+    let result: AgentResult = serde_json::from_value(json["result"].clone()).unwrap();
+    let AgentResult::Documents(documents) = result else {
+        panic!("expected documents");
+    };
+    let revision = documents[0].disk_revision.as_ref().unwrap();
+    assert_eq!(revision.modified_at_ms, 1_764_000_000_000_u64);
 }
 
 fn raw_frame(payload: &[u8]) -> Vec<u8> {

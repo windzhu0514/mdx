@@ -12,11 +12,17 @@ import {
 } from "vue";
 import type { AIProvider } from "@milkdown/crepe/feature/ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { EditorCommand, EditorMode, MoraEditorHandle } from "./editorTypes";
+import type {
+    EditorCommand,
+    EditorCursorState,
+    EditorMode,
+    MoraEditorHandle,
+} from "./editorTypes";
 import type { MermaidViewerRequest } from "./mermaidPreview";
 import MoraEditor from "./MoraEditor.vue";
 
 type ChildHandle = MoraEditorHandle & {
+    emitCursorChange(cursor: EditorCursorState): void;
     emitOpenMermaid(request: MermaidViewerRequest): void;
     emitUpdate(markdown: string): void;
     calls: {
@@ -46,6 +52,7 @@ function createChildHandle(
     label: string,
     emitUpdate: (markdown: string) => void,
     emitOpenMermaid: (request: MermaidViewerRequest) => void = () => undefined,
+    emitCursorChange: (cursor: EditorCursorState) => void = () => undefined,
 ): ChildHandle {
     const calls: ChildHandle["calls"] = {
         execute: [],
@@ -69,6 +76,7 @@ function createChildHandle(
         cancelAi: () => {
             calls.cancelAi += 1;
         },
+        emitCursorChange,
         emitOpenMermaid,
         emitUpdate,
         execute: (command) => calls.execute.push(command),
@@ -125,12 +133,13 @@ vi.mock("./MilkdownEditor.vue", () => ({
                 default: undefined,
             },
         },
-        emits: ["update:modelValue", "ai-error", "open-mermaid"],
+        emits: ["update:modelValue", "cursor-change", "ai-error", "open-mermaid"],
         setup(props, { emit, expose }) {
             const handle = createChildHandle(
                 "milkdown",
                 (markdown) => emit("update:modelValue", markdown),
                 (request) => emit("open-mermaid", request),
+                (cursor) => emit("cursor-change", cursor),
             );
             childHandles.milkdown.push(handle);
             onUnmounted(() => {
@@ -157,10 +166,13 @@ vi.mock("./SourceEditor.vue", () => ({
             modelValue: { type: String, required: true },
             readonly: Boolean,
         },
-        emits: ["update:modelValue"],
+        emits: ["update:modelValue", "cursor-change"],
         setup(props, { emit, expose }) {
-            const handle = createChildHandle("source", (markdown) =>
-                emit("update:modelValue", markdown),
+            const handle = createChildHandle(
+                "source",
+                (markdown) => emit("update:modelValue", markdown),
+                () => undefined,
+                (cursor) => emit("cursor-change", cursor),
             );
             childHandles.source.push(handle);
             onUnmounted(() => {
@@ -186,6 +198,7 @@ type MountedEditor = {
     mode: Ref<EditorMode>;
     sourcePreview: Ref<boolean>;
     updates: string[];
+    cursors: EditorCursorState[];
     mermaidRequests: MermaidViewerRequest[];
     unmount: () => void;
 };
@@ -205,6 +218,7 @@ function mountEditor(
     const modelValue = ref("# 标题");
     const displayValue = ref<string | undefined>("# 显示标题");
     const updates: string[] = [];
+    const cursors: EditorCursorState[] = [];
     const mermaidRequests: MermaidViewerRequest[] = [];
     const app = createApp({
         setup() {
@@ -220,6 +234,8 @@ function mountEditor(
                     aiProvider,
                     onOpenMermaid: (request: MermaidViewerRequest) =>
                         mermaidRequests.push(request),
+                    "onCursor-change": (cursor: EditorCursorState) =>
+                        cursors.push(cursor),
                     "onUpdate:modelValue": (markdown: string) => {
                         updates.push(markdown);
                         modelValue.value = markdown;
@@ -240,6 +256,7 @@ function mountEditor(
         mermaidRequests,
         sourcePreview: previewValue,
         updates,
+        cursors,
         unmount: () => {
             app.unmount();
             host.remove();
@@ -677,5 +694,57 @@ describe("MoraEditor", () => {
         const milkdown = editor.host.querySelectorAll(".milkdown-editor-stub");
         expect(milkdown[0].getAttribute("data-document-id")).toBe("doc-a");
         expect(milkdown[1].getAttribute("data-document-id")).toBe("doc-a:preview");
+    });
+
+    it("forwards cursor changes only from the active editor and replays cached cursor on mode switch", async () => {
+        const editor = mountEditor("source", true);
+        cleanup = editor.unmount;
+        await nextTick();
+
+        const richCursor: EditorCursorState = {
+            line: 2,
+            column: 4,
+            selectedLines: 0,
+            selectedWords: 0,
+            selectedChars: 0,
+            allSelected: false,
+        };
+        const sourceCursor: EditorCursorState = {
+            line: 58,
+            column: 36,
+            selectedLines: 12,
+            selectedWords: 120,
+            selectedChars: 138,
+            allSelected: false,
+        };
+        const previewCursor: EditorCursorState = {
+            line: 99,
+            column: 1,
+            selectedLines: 0,
+            selectedWords: 0,
+            selectedChars: 0,
+            allSelected: false,
+        };
+
+        childHandles.milkdown[0].emitCursorChange(richCursor);
+        childHandles.milkdown[1].emitCursorChange(previewCursor);
+        expect(editor.cursors).toEqual([]);
+
+        childHandles.source[0].emitCursorChange(sourceCursor);
+        expect(editor.cursors).toEqual([sourceCursor]);
+
+        editor.mode.value = "wysiwyg";
+        await nextTick();
+        expect(editor.cursors).toEqual([sourceCursor, richCursor]);
+
+        childHandles.source[0].emitCursorChange({
+            line: 3,
+            column: 2,
+            selectedLines: 0,
+            selectedWords: 0,
+            selectedChars: 0,
+            allSelected: false,
+        });
+        expect(editor.cursors).toEqual([sourceCursor, richCursor]);
     });
 });

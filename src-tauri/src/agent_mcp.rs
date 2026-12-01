@@ -1,7 +1,7 @@
 use crate::agent_client::AgentClient;
 use crate::agent_protocol::{
-    AgentError, AgentRequestKind, AgentResult, BRIDGE_UNAVAILABLE, MORA_NOT_RUNNING,
-    PROTOCOL_MISMATCH,
+    AgentError, AgentReadView, AgentRequestKind, AgentResult, AgentSectionEdit, BRIDGE_UNAVAILABLE,
+    MORA_NOT_RUNNING, PROTOCOL_MISMATCH,
 };
 use rmcp::{
     handler::server::{tool::ToolCallContext, wrapper::Parameters},
@@ -15,6 +15,22 @@ use serde::{de::DeserializeOwned, Deserialize};
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ReadDocumentArgs {
     pub document_id: String,
+    /// full (default), outline, section, or selection (active document only).
+    pub view: Option<AgentReadView>,
+    /// Required with view=section. Use a heading id from the outline.
+    pub section_id: Option<u32>,
+    /// Required with view=section. Use the revision returned by the outline.
+    pub base_live_revision: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProposeSectionEditArgs {
+    pub document_id: String,
+    pub base_live_revision: String,
+    /// The heading id returned by the outline at base_live_revision.
+    pub section_id: u32,
+    pub edit: AgentSectionEdit,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -52,27 +68,70 @@ impl MoraMcpServer {
 impl MoraMcpServer {
     #[tool(
         name = "mora_list_documents",
-        description = "List the documents currently open in Mora."
+        description = "List open Mora documents. The active field identifies the current tab.",
+        annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_documents(&self) -> CallToolResult {
         self.request(AgentRequestKind::ListDocuments).await
     }
 
     #[tool(
+        name = "mora_list_workspace",
+        description = "List open file tabs (including unsaved drafts) and open workspace folders. Folder results are workspace roots, not a recursive file listing.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_workspace(&self) -> CallToolResult {
+        self.request(AgentRequestKind::ListWorkspace).await
+    }
+
+    #[tool(
         name = "mora_read_document",
-        description = "Read one open Mora document and its current live revision."
+        description = "Read an open document's live Markdown, outline, section body, or active editor selection. Use outline heading ids and its liveRevision for section reads.",
+        annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn read_document(
         &self,
-        Parameters(ReadDocumentArgs { document_id }): Parameters<ReadDocumentArgs>,
+        Parameters(args): Parameters<ReadDocumentArgs>,
     ) -> CallToolResult {
-        self.request(AgentRequestKind::ReadDocument { document_id })
-            .await
+        self.request(AgentRequestKind::ReadDocument {
+            document_id: args.document_id,
+            view: args.view,
+            section_id: args.section_id,
+            base_live_revision: args.base_live_revision,
+        })
+        .await
+    }
+
+    #[tool(
+        name = "mora_propose_section_edit",
+        description = "Propose a Markdown edit to a section of any open document. Replace one exact, unique oldText with newText, or append content at the end of the section body. The user reviews the diff in Mora; pendingReview means nothing was applied or saved.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn propose_section_edit(
+        &self,
+        Parameters(args): Parameters<ProposeSectionEditArgs>,
+    ) -> CallToolResult {
+        self.request(AgentRequestKind::ProposeSectionEdit {
+            document_id: args.document_id,
+            base_live_revision: args.base_live_revision,
+            section_id: args.section_id,
+            edit: args.edit,
+        })
+        .await
     }
 
     #[tool(
         name = "mora_replace_document",
-        description = "Replace an open Mora document only when base_live_revision still matches."
+        description = "Directly replace the entire live Markdown of an open document when base_live_revision matches. For a reviewed local edit, use mora_propose_section_edit.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn replace_document(
         &self,
@@ -92,7 +151,12 @@ impl MoraMcpServer {
 
     #[tool(
         name = "mora_save_document",
-        description = "Explicitly save an open Mora document only when base_live_revision still matches."
+        description = "Save the current live content to the document's existing file when base_live_revision matches. Saving does not accept pending proposals.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn save_document(
         &self,
@@ -117,9 +181,27 @@ impl rmcp::ServerHandler for MoraMcpServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, rmcp::ErrorData> {
         match request.name.as_ref() {
-            "mora_read_document" => validate_arguments::<ReadDocumentArgs>(&request)?,
-            "mora_replace_document" => validate_arguments::<ReplaceDocumentArgs>(&request)?,
-            "mora_save_document" => validate_arguments::<SaveDocumentArgs>(&request)?,
+            "mora_read_document" => {
+                let args = parse_arguments::<ReadDocumentArgs>(&request)?;
+                let section = matches!(args.view, Some(AgentReadView::Section));
+                if section != args.section_id.is_some()
+                    || section != args.base_live_revision.is_some()
+                {
+                    return Err(rmcp::ErrorData::invalid_params(
+                        "section_id and base_live_revision are required together with view=section.",
+                        None,
+                    ));
+                }
+            }
+            "mora_propose_section_edit" => {
+                parse_arguments::<ProposeSectionEditArgs>(&request)?;
+            }
+            "mora_replace_document" => {
+                parse_arguments::<ReplaceDocumentArgs>(&request)?;
+            }
+            "mora_save_document" => {
+                parse_arguments::<SaveDocumentArgs>(&request)?;
+            }
             _ => {}
         }
 
@@ -129,18 +211,22 @@ impl rmcp::ServerHandler for MoraMcpServer {
     }
 }
 
-fn validate_arguments<T: DeserializeOwned>(
+fn parse_arguments<T: DeserializeOwned>(
     request: &CallToolRequestParams,
-) -> Result<(), rmcp::ErrorData> {
+) -> Result<T, rmcp::ErrorData> {
     rmcp::handler::server::tool::parse_json_object::<T>(
         request.arguments.clone().unwrap_or_default(),
-    )?;
-    Ok(())
+    )
 }
 
 fn success_result(result: AgentResult) -> CallToolResult {
-    match serde_json::to_string(&result) {
-        Ok(json) => CallToolResult::success(vec![ContentBlock::text(json)]),
+    match serde_json::to_value(&result) {
+        Ok(value) if value.is_array() => {
+            let mut reply = CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
+            reply.structured_content = Some(serde_json::json!({ "documents": value }));
+            reply
+        }
+        Ok(value) => CallToolResult::structured(value),
         Err(_) => encoding_error(),
     }
 }
@@ -154,8 +240,8 @@ fn operational_error(error: AgentError) -> CallToolResult {
     } else {
         error
     };
-    match serde_json::to_string(&error) {
-        Ok(json) => CallToolResult::error(vec![ContentBlock::text(json)]),
+    match serde_json::to_value(&error) {
+        Ok(value) => CallToolResult::structured_error(value),
         Err(_) => encoding_error(),
     }
 }

@@ -1,3 +1,4 @@
+use rmcp::schemars;
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
@@ -17,6 +18,10 @@ pub const DOCUMENT_NOT_OPEN: &str = "DOCUMENT_NOT_OPEN";
 pub const DOCUMENT_BUSY: &str = "DOCUMENT_BUSY";
 pub const SAVE_AS_REQUIRED: &str = "SAVE_AS_REQUIRED";
 pub const REVISION_CONFLICT: &str = "REVISION_CONFLICT";
+pub const SECTION_NOT_FOUND: &str = "SECTION_NOT_FOUND";
+pub const DOCUMENT_NOT_ACTIVE: &str = "DOCUMENT_NOT_ACTIVE";
+pub const INVALID_SECTION_PATCH: &str = "INVALID_SECTION_PATCH";
+pub const REVIEW_PENDING: &str = "REVIEW_PENDING";
 pub const DISK_CONFLICT: &str = "DISK_CONFLICT";
 pub const INVALID_MDX: &str = "INVALID_MDX";
 pub const REQUEST_TOO_LARGE: &str = "REQUEST_TOO_LARGE";
@@ -43,8 +48,21 @@ pub struct AgentRequest {
 pub enum AgentRequestKind {
     Status,
     ListDocuments,
+    ListWorkspace,
     ReadDocument {
         document_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        view: Option<AgentReadView>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        section_id: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        base_live_revision: Option<String>,
+    },
+    ProposeSectionEdit {
+        document_id: String,
+        base_live_revision: String,
+        section_id: u32,
+        edit: AgentSectionEdit,
     },
     ReplaceDocument {
         document_id: String,
@@ -58,6 +76,38 @@ pub enum AgentRequestKind {
     Watch {
         document_id: Option<String>,
     },
+}
+
+impl AgentRequestKind {
+    pub fn changes_editor_state(&self) -> bool {
+        matches!(
+            self,
+            Self::ReplaceDocument { .. }
+                | Self::SaveDocument { .. }
+                | Self::ProposeSectionEdit { .. }
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentReadView {
+    Full,
+    Outline,
+    Section,
+    Selection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(
+    tag = "operation",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum AgentSectionEdit {
+    Replace { old_text: String, new_text: String },
+    Append { content: String },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -119,6 +169,8 @@ pub struct AgentDocumentSummary {
     pub id: String,
     pub path: Option<String>,
     pub title: String,
+    #[serde(default)]
+    pub active: bool,
     pub dirty: bool,
     pub conflict: bool,
     pub unavailable: bool,
@@ -130,7 +182,9 @@ pub struct AgentDocumentSummary {
 #[serde(rename_all = "camelCase")]
 pub struct AgentDiskRevision {
     pub path: String,
-    pub modified_at_ms: u128,
+    // u64, not u128: serde cannot deserialize u128 through the buffering used by the
+    // untagged AgentResult, and JS numbers only carry 53 bits anyway.
+    pub modified_at_ms: u64,
     pub size: u64,
 }
 
@@ -144,6 +198,74 @@ pub struct AgentDocumentSnapshot {
 }
 
 pub type AgentMutationResult = AgentDocumentSummary;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentWorkspace {
+    pub documents: Vec<AgentDocumentSummary>,
+    pub folders: Vec<AgentFolder>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentFolder {
+    pub path: String,
+    pub name: String,
+    pub unavailable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentHeading {
+    pub id: u32,
+    pub level: u8,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDocumentExcerpt {
+    pub id: String,
+    pub live_revision: String,
+    #[serde(flatten)]
+    pub excerpt: AgentExcerpt,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "view", rename_all = "camelCase")]
+pub enum AgentExcerpt {
+    Outline {
+        headings: Vec<AgentHeading>,
+    },
+    Section {
+        heading: AgentHeading,
+        content: String,
+    },
+    Selection {
+        content: String,
+        format: AgentSelectionFormat,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentSelectionFormat {
+    Markdown,
+    Text,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentEditProposal {
+    pub proposal_id: String,
+    pub status: AgentProposalStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentProposalStatus {
+    PendingReview,
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,6 +289,9 @@ pub struct AgentDocumentEvent {
 pub enum AgentResult {
     Status(AgentBridgeStatus),
     Documents(Vec<AgentDocumentSummary>),
+    Workspace(AgentWorkspace),
+    Excerpt(AgentDocumentExcerpt),
+    Proposal(AgentEditProposal),
     Document(AgentDocumentSnapshot),
     Mutation(AgentMutationResult),
 }

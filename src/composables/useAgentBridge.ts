@@ -1,7 +1,7 @@
 import { t } from "../i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { readonly, ref, watch, type Ref } from "vue";
+import { computed, readonly, ref, shallowRef, watch, type Ref } from "vue";
 
 import type {
     AgentBridgeStatus,
@@ -12,7 +12,14 @@ import type {
     AgentFrontendError,
     AgentFrontendRequest,
     AgentFrontendResponse,
+    AgentSectionEditParams,
+    AgentSelection,
 } from "../types/agent";
+import {
+    markdownSections,
+    prepareSectionEdit,
+    sectionById,
+} from "../utils/agentMarkdown";
 import type { OpenDocument } from "./useDocumentSession";
 import { useDocumentSession } from "./useDocumentSession";
 
@@ -22,7 +29,14 @@ export type AgentBridgeOptions = {
     session: ReturnType<typeof useDocumentSession>;
     saveDocument(id: string, baseLiveRevision: string): Promise<OpenDocument>;
     onMutation(documentId: string): void;
+    getSelection?(): AgentSelection;
 };
+
+type PendingReview = {
+    proposalId: string;
+    documentId: string;
+    baseLiveRevision: string;
+} & ReturnType<typeof prepareSectionEdit>;
 
 type BridgeLifecycle = "confirmed-stopped" | "running" | "unknown";
 
@@ -50,6 +64,10 @@ const ERROR_CODES = new Set<AgentErrorCode>([
     "DOCUMENT_BUSY",
     "SAVE_AS_REQUIRED",
     "REVISION_CONFLICT",
+    "SECTION_NOT_FOUND",
+    "INVALID_SECTION_PATCH",
+    "REVIEW_PENDING",
+    "DOCUMENT_NOT_ACTIVE",
     "DISK_CONFLICT",
     "INVALID_MDX",
     "REQUEST_TOO_LARGE",
@@ -59,12 +77,14 @@ const ERROR_CODES = new Set<AgentErrorCode>([
 ]);
 
 const BRIDGE_OPERATION_TIMEOUT_MS = 10_000;
+const AGENT_ACTIVITY_HOLD_MS = 6_000;
 
-function summary(document: OpenDocument): AgentDocumentSummary {
+function summary(document: OpenDocument, active: boolean): AgentDocumentSummary {
     return {
         id: document.id,
         path: document.path,
         title: document.displayName,
+        active,
         dirty: document.dirty,
         conflict: document.conflict,
         unavailable: document.unavailable,
@@ -73,9 +93,9 @@ function summary(document: OpenDocument): AgentDocumentSummary {
     };
 }
 
-function snapshot(document: OpenDocument): AgentDocumentSnapshot {
+function snapshot(document: OpenDocument, active: boolean): AgentDocumentSnapshot {
     return {
-        ...summary(document),
+        ...summary(document, active),
         content: document.content,
         meta: document.meta,
     };
@@ -149,6 +169,19 @@ function frontendError(error: unknown, documentId?: string): AgentFrontendError 
             "文档已变化，请基于最新 liveRevision 重试。",
             "Document changed; retry with the latest liveRevision.",
         ),
+        SECTION_NOT_FOUND: t("未找到指定章节。", "The section was not found."),
+        INVALID_SECTION_PATCH: t(
+            "无法应用章节修改。请检查目标文本是否唯一，且修改是否保留章节结构。",
+            "The section edit is invalid. Check that the target text is unique and the edit preserves section boundaries.",
+        ),
+        REVIEW_PENDING: t(
+            "已有一条 Agent 修改待审阅。",
+            "An Agent edit is already pending review.",
+        ),
+        DOCUMENT_NOT_ACTIVE: t(
+            "只能读取当前标签页的选区。",
+            "Only the active tab has a readable selection.",
+        ),
         DISK_CONFLICT: t(
             "磁盘文件已变化，请先在 墨笺 中处理冲突。",
             "The file changed on disk. Resolve the conflict in Mora first.",
@@ -180,7 +213,11 @@ function frontendError(error: unknown, documentId?: string): AgentFrontendError 
 
 export function useAgentBridge(options: AgentBridgeOptions) {
     const status = ref<AgentBridgeStatus>({ ...DISABLED_STATUS });
+    const pendingReview = shallowRef<PendingReview | null>(null);
+    const recentActivity = ref(false);
     const pendingEvents = new Map<string, AgentDocumentEvent>();
+    let activeRequestCount = 0;
+    let activityHoldTimer: ReturnType<typeof setTimeout> | null = null;
     let publishDelay: AbortController | null = null;
     let requestUnlisten: UnlistenFn | null = null;
     let statusUnlisten: UnlistenFn | null = null;
@@ -193,8 +230,152 @@ export function useAgentBridge(options: AgentBridgeOptions) {
     let minimumOperationGeneration = 0;
     let operationTail = Promise.resolve();
 
+    function clearActivityHold() {
+        if (activityHoldTimer !== null) {
+            clearTimeout(activityHoldTimer);
+            activityHoldTimer = null;
+        }
+        if (activeRequestCount === 0) {
+            recentActivity.value = false;
+        }
+    }
+
+    function resetActivity() {
+        if (activityHoldTimer !== null) {
+            clearTimeout(activityHoldTimer);
+            activityHoldTimer = null;
+        }
+        activeRequestCount = 0;
+        recentActivity.value = false;
+    }
+
+    function beginRequestActivity() {
+        if (activityHoldTimer !== null) {
+            clearTimeout(activityHoldTimer);
+            activityHoldTimer = null;
+        }
+        activeRequestCount += 1;
+        recentActivity.value = true;
+    }
+
+    function endRequestActivity() {
+        activeRequestCount = Math.max(0, activeRequestCount - 1);
+        if (activeRequestCount > 0 || disposed || !options.enabled.value) return;
+        if (activityHoldTimer !== null) clearTimeout(activityHoldTimer);
+        activityHoldTimer = setTimeout(() => {
+            activityHoldTimer = null;
+            if (activeRequestCount === 0) recentActivity.value = false;
+        }, AGENT_ACTIVITY_HOLD_MS);
+    }
+
+    const active = computed(
+        () =>
+            options.enabled.value &&
+            (recentActivity.value || pendingReview.value !== null),
+    );
+
     function document(documentId: string) {
         return options.session.document(documentId);
+    }
+
+    function isActive(id: string) {
+        return options.session.activeDocument.value?.id === id;
+    }
+
+    function listDocuments() {
+        return options.session.documents.value.map((runtime) =>
+            summary(runtime, isActive(runtime.id)),
+        );
+    }
+
+    function readDocument(
+        params: Extract<AgentFrontendRequest, { method: "readDocument" }>["params"],
+    ): NonNullable<AgentFrontendResponse["result"]> {
+        const runtime =
+            params.view === "section"
+                ? options.session.assertLiveRevision(
+                      params.documentId,
+                      params.baseLiveRevision,
+                  )
+                : document(params.documentId);
+        const revision = { id: runtime.id, liveRevision: runtime.liveRevision };
+        if (params.view === "outline") {
+            return {
+                ...revision,
+                view: params.view,
+                headings: markdownSections(runtime.content).map(({ heading }) => heading),
+            };
+        }
+        if (params.view === "section") {
+            const { heading, bodyStart, bodyEnd } = sectionById(
+                markdownSections(runtime.content),
+                params.sectionId,
+            );
+            return {
+                ...revision,
+                view: params.view,
+                heading,
+                content: runtime.content.slice(bodyStart, bodyEnd),
+            };
+        }
+        if (params.view === "selection") {
+            if (!isActive(runtime.id) || !options.getSelection)
+                throw { code: "DOCUMENT_NOT_ACTIVE" };
+            return { ...revision, view: params.view, ...options.getSelection() };
+        }
+        return snapshot(runtime, isActive(runtime.id));
+    }
+
+    function proposeSectionEdit(params: AgentSectionEditParams) {
+        if (!options.enabled.value) throw { code: "AGENT_ACCESS_DISABLED" };
+        if (pendingReview.value) throw { code: "REVIEW_PENDING" };
+        const runtime = options.session.assertLiveRevision(
+            params.documentId,
+            params.baseLiveRevision,
+        );
+        if (runtime.conflict || runtime.unavailable) throw { code: "DISK_CONFLICT" };
+        const edit = prepareSectionEdit(runtime.content, params.sectionId, params.edit);
+        const proposalId = crypto.randomUUID();
+        pendingReview.value = {
+            ...edit,
+            proposalId,
+            documentId: runtime.id,
+            baseLiveRevision: params.baseLiveRevision,
+        };
+        return { proposalId, status: "pendingReview" as const };
+    }
+
+    function dismissReview(proposalId: string) {
+        if (pendingReview.value?.proposalId === proposalId) {
+            pendingReview.value = null;
+            clearActivityHold();
+        }
+    }
+
+    function acceptReview(proposalId: string): AgentFrontendError | undefined {
+        const proposal = pendingReview.value;
+        if (!proposal || proposal.proposalId !== proposalId) return;
+        try {
+            if (disposed || !options.enabled.value)
+                throw { code: "AGENT_ACCESS_DISABLED" };
+            const runtime = options.session.assertLiveRevision(
+                proposal.documentId,
+                proposal.baseLiveRevision,
+            );
+            if (runtime.conflict || runtime.unavailable) throw { code: "DISK_CONFLICT" };
+            const { from, to, after } = proposal;
+            const content =
+                runtime.content.slice(0, from) + after + runtime.content.slice(to);
+            options.session.replaceContent(
+                runtime.id,
+                content,
+                proposal.baseLiveRevision,
+            );
+            dismissReview(proposalId);
+            options.onMutation(runtime.id);
+        } catch (error) {
+            return frontendError(error, proposal.documentId);
+        }
     }
 
     function cleanupListeners() {
@@ -232,62 +413,99 @@ export function useAgentBridge(options: AgentBridgeOptions) {
             dispatchToken: request.dispatchToken,
             operationGeneration: request.operationGeneration,
         };
+        const trackedActivity =
+            !disposed &&
+            request.operationGeneration >= minimumOperationGeneration &&
+            options.enabled.value;
+        if (trackedActivity) beginRequestActivity();
         let response: AgentFrontendResponse;
         try {
-            if (disposed || request.operationGeneration < minimumOperationGeneration) {
+            try {
+                if (
+                    disposed ||
+                    request.operationGeneration < minimumOperationGeneration
+                ) {
+                    response = {
+                        ...identity,
+                        error: frontendError({ code: "AGENT_ACCESS_DISABLED" }),
+                    };
+                } else if (request.method === "listDocuments") {
+                    response = {
+                        ...identity,
+                        result: listDocuments(),
+                    };
+                } else if (request.method === "listWorkspace") {
+                    response = {
+                        ...identity,
+                        result: {
+                            documents: listDocuments(),
+                            folders: options.session.folders.value.map(
+                                ({ name, path, unavailable }) => ({
+                                    name,
+                                    path,
+                                    unavailable,
+                                }),
+                            ),
+                        },
+                    };
+                } else if (request.method === "readDocument") {
+                    response = {
+                        ...identity,
+                        result: readDocument(request.params),
+                    };
+                } else if (request.method === "proposeSectionEdit") {
+                    response = {
+                        ...identity,
+                        result: proposeSectionEdit(request.params),
+                    };
+                } else if (request.method === "replaceDocument") {
+                    const runtime = options.session.replaceContent(
+                        request.params.documentId,
+                        request.params.content,
+                        request.params.baseLiveRevision,
+                    );
+                    options.onMutation(runtime.id);
+                    response = {
+                        ...identity,
+                        result: summary(runtime, isActive(runtime.id)),
+                    };
+                } else if (request.method === "saveDocument") {
+                    options.session.assertLiveRevision(
+                        request.params.documentId,
+                        request.params.baseLiveRevision,
+                    );
+                    const runtime = await options.saveDocument(
+                        request.params.documentId,
+                        request.params.baseLiveRevision,
+                    );
+                    response = {
+                        ...identity,
+                        result: summary(runtime, isActive(runtime.id)),
+                    };
+                } else {
+                    response = {
+                        ...identity,
+                        error: frontendError({ code: "PROTOCOL_MISMATCH" }),
+                    };
+                }
+            } catch (error) {
+                const documentId =
+                    "params" in request &&
+                    typeof request.params === "object" &&
+                    request.params !== null &&
+                    "documentId" in request.params &&
+                    typeof request.params.documentId === "string"
+                        ? request.params.documentId
+                        : undefined;
                 response = {
                     ...identity,
-                    error: frontendError({ code: "AGENT_ACCESS_DISABLED" }),
-                };
-            } else if (request.method === "listDocuments") {
-                response = {
-                    ...identity,
-                    result: options.session.documents.value.map(summary),
-                };
-            } else if (request.method === "readDocument") {
-                response = {
-                    ...identity,
-                    result: snapshot(document(request.params.documentId)),
-                };
-            } else if (request.method === "replaceDocument") {
-                const runtime = options.session.replaceContent(
-                    request.params.documentId,
-                    request.params.content,
-                    request.params.baseLiveRevision,
-                );
-                options.onMutation(runtime.id);
-                response = { ...identity, result: summary(runtime) };
-            } else if (request.method === "saveDocument") {
-                options.session.assertLiveRevision(
-                    request.params.documentId,
-                    request.params.baseLiveRevision,
-                );
-                const runtime = await options.saveDocument(
-                    request.params.documentId,
-                    request.params.baseLiveRevision,
-                );
-                response = { ...identity, result: summary(runtime) };
-            } else {
-                response = {
-                    ...identity,
-                    error: frontendError({ code: "PROTOCOL_MISMATCH" }),
+                    error: frontendError(error, documentId),
                 };
             }
-        } catch (error) {
-            const documentId =
-                "params" in request &&
-                typeof request.params === "object" &&
-                request.params !== null &&
-                "documentId" in request.params &&
-                typeof request.params.documentId === "string"
-                    ? request.params.documentId
-                    : undefined;
-            response = {
-                ...identity,
-                error: frontendError(error, documentId),
-            };
+            await invoke("complete_agent_request", { response });
+        } finally {
+            if (trackedActivity) endRequestActivity();
         }
-        await invoke("complete_agent_request", { response });
     }
 
     function clearPublishDelay() {
@@ -433,6 +651,7 @@ export function useAgentBridge(options: AgentBridgeOptions) {
             startRequested = false;
             clearPublishDelay();
             pendingEvents.clear();
+            resetActivity();
         }
         try {
             if (enabled && lifecycle === "unknown") {
@@ -484,6 +703,7 @@ export function useAgentBridge(options: AgentBridgeOptions) {
                     } else {
                         clearPublishDelay();
                         pendingEvents.clear();
+                        resetActivity();
                     }
                 },
             );
@@ -570,6 +790,7 @@ export function useAgentBridge(options: AgentBridgeOptions) {
         stopDocumentWatch();
         clearPublishDelay();
         pendingEvents.clear();
+        resetActivity();
         startedBridge = false;
         startRequested = false;
         if (shouldStopBridge) {
@@ -579,5 +800,12 @@ export function useAgentBridge(options: AgentBridgeOptions) {
         }
     }
 
-    return { status: readonly(status), dispose };
+    return {
+        status: readonly(status),
+        active,
+        pendingReview: readonly(pendingReview),
+        acceptReview,
+        dismissReview,
+        dispose,
+    };
 }

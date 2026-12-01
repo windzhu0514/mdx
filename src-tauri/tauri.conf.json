@@ -35,7 +35,7 @@
         },
         "targets": "all",
         "createUpdaterArtifacts": true,
-        "externalBin": ["binaries/mora-agent"],
+        "externalBin": ["binaries/mora-cli"],
         "icon": [
             "icons/32x32.png",
             "icons/128x128.png",

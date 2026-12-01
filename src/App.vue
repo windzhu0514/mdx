@@ -1,6 +1,12 @@
 <script setup lang="ts">
+import { version as appPackageVersion } from "../package.json";
 import { listen } from "@tauri-apps/api/event";
 import { consumeOpenRequests } from "./utils/openRequests";
+import {
+    transformMarkdownText,
+    type MarkdownTextTransform,
+} from "./utils/markdownTypography";
+import NoteTemplatesDialog from "./components/NoteTemplatesDialog.vue";
 import { useAutoSave, type AutoSaveDocument } from "./composables/useAutoSave";
 import { appName, t } from "./i18n";
 
@@ -27,6 +33,7 @@ import CommandPalette, {
 import FindReplacePanel from "./components/FindReplacePanel.vue";
 import ExternalConflictDialog from "./components/ExternalConflictDialog.vue";
 import HistoryPanel from "./components/HistoryPanel.vue";
+import AgentSectionReview from "./components/AgentSectionReview.vue";
 import LeaveConfirmDialog from "./components/LeaveConfirmDialog.vue";
 import LibraryPanel from "./components/LibraryPanel.vue";
 import MarkdownResourcesDialog from "./components/MarkdownResourcesDialog.vue";
@@ -53,6 +60,7 @@ import type {
 import { createOpenAICompatibleProvider } from "./ai/openAICompatible";
 import type {
     EditorCommand,
+    EditorCursorState,
     EditorMode,
     MoraEditorHandle,
 } from "./components/editor/editorTypes";
@@ -90,6 +98,7 @@ import {
 } from "./utils/resourcePaths";
 import { isTextInputTarget } from "./utils/shortcuts";
 import {
+    countCharacters,
     countNonWhitespaceCharacters,
     documentNameFromPath,
     extractMarkdownHeadings,
@@ -110,6 +119,7 @@ type WorkspaceSidebarHandle = {
 };
 
 const APP_NAME = appName;
+const APP_VERSION = `v${appPackageVersion}`;
 const APP_TAGLINE = computed(() =>
     t("所思所想，落笔成笺。", "Turn your thoughts into notes."),
 );
@@ -232,6 +242,9 @@ const compactPanel = ref<"workspace" | "outline" | null>(null);
 let compactMedia: MediaQueryList | null = null;
 const recentFiles = ref<RecentFileEntry[]>([]);
 const recentMenuItems = computed(() => recentFiles.value.slice(0, 10));
+const welcomeRecentFiles = computed(() =>
+    recentFiles.value.filter((entry) => entry.available).slice(0, 5),
+);
 const showRecentFiles = ref(false);
 const showCommandPalette = ref(false);
 const restorePaletteFocus = ref(true);
@@ -265,6 +278,7 @@ const historyItems = ref<HistoryListItem[]>([]);
 const historyLoading = ref(false);
 let historyRequestId = 0;
 const showAttachments = ref(false);
+const showNoteTemplates = ref(false);
 const attachmentBusyPath = ref<string | null>(null);
 const showSettings = ref(false);
 const showThemePicker = ref(false);
@@ -326,6 +340,7 @@ const commandPaletteBlocked = computed(
         showLibrary.value ||
         showHistory.value ||
         showAttachments.value ||
+        showNoteTemplates.value ||
         showSettings.value ||
         showLeavePrompt.value ||
         showConflictPrompt.value ||
@@ -368,12 +383,57 @@ const agentBridge = useAgentBridge({
     ),
     session,
     saveDocument: saveDocumentForAgent,
+    getSelection: () => ({
+        content: editorRef.value?.getSelectedText() ?? "",
+        format: editorMode.value === "source" ? "markdown" : "text",
+    }),
     onMutation() {
         errorMessage.value = "";
         statusMessage.value = t("Agent 已修改文档", "Agent modified document");
     },
 });
 const agentStatus = agentBridge.status;
+const agentActive = agentBridge.active;
+const agentReview = agentBridge.pendingReview;
+const agentReviewDocument = computed(() => {
+    const target = documents.value.find(({ id }) => id === agentReview.value?.documentId);
+    if (!target) return null;
+    const { id, displayName, liveRevision, conflict, unavailable } = target;
+    return { id, displayName, liveRevision, conflict, unavailable };
+});
+const agentReviewBlocked = computed(() => {
+    if (!agentReview.value) return "";
+    const target = agentReviewDocument.value;
+    if (!target) return t("目标文档已关闭。", "The target document has been closed.");
+    if (target.liveRevision !== agentReview.value.baseLiveRevision)
+        return t(
+            "文档已变化，请拒绝此建议并重新生成。",
+            "The document changed. Reject this suggestion and request a new one.",
+        );
+    if (target.conflict || target.unavailable)
+        return t(
+            "请先处理文档的磁盘冲突。",
+            "Resolve the document's disk conflict first.",
+        );
+    if (loading.value || workspaceOperationBusy.value || savingDocumentIds.has(target.id))
+        return t("文档正在处理中。", "The document is busy.");
+    return "";
+});
+
+watch(
+    () => preferences.value.agentAccessEnabled,
+    (enabled) => {
+        if (!enabled && agentReview.value)
+            agentBridge.dismissReview(agentReview.value.proposalId);
+    },
+);
+
+function acceptAgentReview(proposalId: string) {
+    if (agentReviewBlocked.value) return;
+    const error = agentBridge.acceptReview(proposalId);
+    if (error) errorMessage.value = error.message;
+}
+
 const externalFileSync = useExternalFileSync({
     desktop: tauriRuntime,
     session,
@@ -603,6 +663,11 @@ async function registerPastedImage(file: File): Promise<string> {
 }
 
 const wordCount = computed(() => countNonWhitespaceCharacters(content.value));
+const charCount = computed(() => countCharacters(content.value));
+const editorCursor = ref<EditorCursorState | null>(null);
+watch(activeDocumentId, (id) => {
+    if (!id) editorCursor.value = null;
+});
 const displayContent = computed(
     () => activeDocument.value?.resources.displayMarkdown(content.value) ?? "",
 );
@@ -718,6 +783,13 @@ const fileMenu = computed<MarkdownCommand[]>(() => [
             return t("新建 Markdown", "New Markdown");
         },
         action: () => createNewNote("markdown"),
+    },
+    {
+        id: "file.new-template",
+        label: t("从模板新建", "New from template"),
+        action: () => {
+            showNoteTemplates.value = true;
+        },
     },
     {
         id: "file.open",
@@ -999,6 +1071,24 @@ const formatMenu = computed<MarkdownCommand[]>(() => [
         },
         shortcut: "Ctrl+`",
         action: () => runEditorCommand("code"),
+    },
+    {
+        id: "format.cjk",
+        label: t("中文排版（全文）", "CJK typography (document)"),
+        action: () => formatDocumentText("cjk"),
+        disabled: loading.value || Boolean(activeDocument.value?.unavailable),
+    },
+    {
+        id: "format.trailing-spaces",
+        label: t("清理行尾空白（全文）", "Trim trailing whitespace (document)"),
+        action: () => formatDocumentText("trailing-spaces"),
+        disabled: loading.value || Boolean(activeDocument.value?.unavailable),
+    },
+    {
+        id: "format.blank-lines",
+        label: t("合并多余空白行（全文）", "Collapse blank lines (document)"),
+        action: () => formatDocumentText("blank-lines"),
+        disabled: loading.value || Boolean(activeDocument.value?.unavailable),
     },
 ]);
 
@@ -1461,8 +1551,8 @@ async function copyAgentConfig() {
     const cliPath = agentStatus.value.cliPath;
     if (!cliPath) {
         errorMessage.value = t(
-            "当前安装未提供 mora-agent CLI，无法生成 MCP 配置。",
-            "This installation does not include the mora-agent CLI, so MCP configuration is unavailable.",
+            "当前安装未提供 mora-cli，无法生成 MCP 配置。",
+            "This installation does not include mora-cli, so MCP configuration is unavailable.",
         );
         statusMessage.value = t("MCP 配置复制失败", "Failed to copy MCP configuration");
         return;
@@ -1586,6 +1676,8 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+    clearMenuHoverCloseTimer();
+    hoverOpenedMenu = null;
     disposeAutoSave();
     disposeStatusMessage();
     window.removeEventListener("pointerdown", handleWindowPointerDown, true);
@@ -1722,9 +1814,50 @@ async function runAction(action: () => Promise<void>) {
 
 function createNewNote(format: DocumentFormat = "mdx") {
     editorRef.value?.cancelAi();
-    session.newDocument(format);
+    const document = session.newDocument(format);
     errorMessage.value = "";
     statusMessage.value = t("已新建文档", "Document created");
+    void focusNewDocument(document.id);
+}
+
+function createNoteFromTemplate(markdown: string, format: DocumentFormat) {
+    if (workspaceOperationBusy.value || loading.value) return;
+    editorRef.value?.cancelAi();
+    const document = session.newDocument(format);
+    session.updateContent(document.id, markdown);
+    showNoteTemplates.value = false;
+    errorMessage.value = "";
+    statusMessage.value = t("已从模板创建笔记", "Note created from template");
+    void focusNewDocument(document.id);
+}
+
+async function focusNewDocument(id: string) {
+    await nextTick();
+    const editor = editorRef.value;
+    if (!editor || activeDocumentId.value !== id) return;
+
+    const mode = editorMode.value;
+    try {
+        await editor.whenReady();
+        if (
+            editorRef.value === editor &&
+            activeDocumentId.value === id &&
+            editorMode.value === mode &&
+            !workspaceOperationBusy.value &&
+            !showSettings.value
+        ) {
+            editor.focus();
+        }
+    } catch (error) {
+        if (
+            editorRef.value === editor &&
+            activeDocumentId.value === id &&
+            editorMode.value === mode
+        ) {
+            errorMessage.value = stringifyError(error);
+            statusMessage.value = t("编辑器初始化失败", "Editor failed to initialize");
+        }
+    }
 }
 
 async function loadRecentFiles() {
@@ -1735,10 +1868,15 @@ async function loadRecentFiles() {
     }
 }
 
-async function pushRecentFile(path: string, noteTitle: string) {
+async function pushRecentFile(
+    path: string,
+    title: string,
+    kind?: RecentFileEntry["kind"],
+) {
     recentFiles.value = await invoke<RecentFileEntry[]>("push_recent_file", {
         path,
-        title: noteTitle,
+        title,
+        ...(kind === "folder" ? { kind } : {}),
     });
 }
 
@@ -1771,7 +1909,9 @@ function formatRecentFilePath(path: string) {
 async function openRecentFile(path: string) {
     await runAction(async () => {
         try {
-            await openPath(path, true);
+            if (recentFiles.value.find((entry) => entry.path === path)?.kind === "folder")
+                await openFolderPath(path);
+            else await openPath(path, true);
             showRecentFiles.value = false;
         } catch (error) {
             recentFiles.value = recentFiles.value.map((entry) =>
@@ -1980,21 +2120,24 @@ async function openWorkspacePath(path: string) {
     if (compactLayout.value) compactPanel.value = null;
 }
 
+async function openFolderPath(path: string) {
+    const folder = await session.openFolder(path);
+    if (compactLayout.value) compactPanel.value = "workspace";
+    else updateSidebarCollapsed(false);
+    await pushRecentFile(folder.path, folder.name, "folder");
+    statusMessage.value = t(
+        `已打开文件夹；${formatIndexRefresh([folder.index])}`,
+        `Folder opened; ${formatIndexRefresh([folder.index])}`,
+    );
+}
+
 async function openFolder() {
     const selected = await open({ directory: true, multiple: false });
     if (!selected || Array.isArray(selected)) {
         statusMessage.value = "";
         return;
     }
-    await runAction(async () => {
-        const folder = await session.openFolder(selected);
-        if (compactLayout.value) compactPanel.value = "workspace";
-        else updateSidebarCollapsed(false);
-        statusMessage.value = t(
-            `已打开文件夹；${formatIndexRefresh([folder.index])}`,
-            `Folder opened; ${formatIndexRefresh([folder.index])}`,
-        );
-    });
+    await runAction(() => openFolderPath(selected));
 }
 
 function workspacePathKey(path: string) {
@@ -2109,6 +2252,7 @@ async function executeWorkspaceOperation(action: string, name: string) {
                     await pushRecentFile(
                         result + recent.path.slice(operation.path.length),
                         recent.title,
+                        recent.kind,
                     );
             }
         }
@@ -2436,7 +2580,7 @@ async function saveDocumentAs(id: string, format?: DocumentFormat) {
                       }
                     : {
                           get name() {
-                              return t("墨笺 笔记", "Mora notes");
+                              return t("墨笺 文档", "Mora documents");
                           },
                           extensions: ["mdx"],
                       },
@@ -2809,6 +2953,38 @@ function toEditorCommand(
     }
 }
 
+async function formatDocumentText(kind: MarkdownTextTransform) {
+    const active = activeDocument.value;
+    if (!active || active.unavailable || loading.value || workspaceOperationBusy.value)
+        return;
+    try {
+        editorRef.value?.cancelAi();
+        await editorRef.value?.whenSettled();
+        if (
+            activeDocumentId.value !== active.id ||
+            loading.value ||
+            workspaceOperationBusy.value ||
+            activeDocument.value?.unavailable
+        )
+            return;
+        const previous = content.value;
+        const formatted = transformMarkdownText(previous, kind);
+        if (formatted === previous) {
+            statusMessage.value = t("无需更改", "No changes needed");
+            return;
+        }
+        content.value = formatted;
+        statusMessage.value = t(
+            "正文已整理，可撤销",
+            "Document formatted; undo is available",
+        );
+        editorRef.value?.focus();
+    } catch (error) {
+        errorMessage.value = stringifyError(error);
+        statusMessage.value = t("正文整理失败", "Document formatting failed");
+    }
+}
+
 function runEditorCommand(name: string, payload?: Record<string, unknown>) {
     const command = toEditorCommand(name, payload);
     if (!command) return;
@@ -2822,7 +2998,24 @@ async function runMenuAction(action: () => void | Promise<void>) {
     await action();
 }
 
+const MENU_HOVER_CLOSE_DELAY_MS = 120;
+let menuHoverCloseTimer: number | null = null;
+let hoverOpenedMenu: HTMLDetailsElement | null = null;
+
+function clearMenuHoverCloseTimer() {
+    if (menuHoverCloseTimer !== null) {
+        window.clearTimeout(menuHoverCloseTimer);
+        menuHoverCloseTimer = null;
+    }
+}
+
 function closeMenus(except?: HTMLDetailsElement) {
+    if (!except || hoverOpenedMenu !== except) {
+        clearMenuHoverCloseTimer();
+        if (hoverOpenedMenu) {
+            hoverOpenedMenu = null;
+        }
+    }
     document.querySelectorAll<HTMLDetailsElement>(".menu-group[open]").forEach((menu) => {
         if (menu !== except) {
             menu.open = false;
@@ -2834,6 +3027,44 @@ function handleMenuToggle(event: Event) {
     const currentMenu = event.currentTarget as HTMLDetailsElement;
     if (currentMenu.open) {
         closeMenus(currentMenu);
+    } else if (hoverOpenedMenu === currentMenu) {
+        hoverOpenedMenu = null;
+    }
+}
+
+function handleMenuPointerEnter(event: PointerEvent) {
+    if (event.pointerType === "touch") return;
+    const currentMenu = event.currentTarget as HTMLDetailsElement;
+    clearMenuHoverCloseTimer();
+    if (currentMenu.open) return;
+    closeMenus(currentMenu);
+    hoverOpenedMenu = currentMenu;
+    currentMenu.open = true;
+}
+
+function handleMenuPointerLeave(event: PointerEvent) {
+    if (event.pointerType === "touch") return;
+    const currentMenu = event.currentTarget as HTMLDetailsElement;
+    if (hoverOpenedMenu !== currentMenu || !currentMenu.open) return;
+    clearMenuHoverCloseTimer();
+    menuHoverCloseTimer = window.setTimeout(() => {
+        menuHoverCloseTimer = null;
+        if (hoverOpenedMenu === currentMenu) {
+            currentMenu.open = false;
+            hoverOpenedMenu = null;
+        }
+    }, MENU_HOVER_CLOSE_DELAY_MS);
+}
+
+function handleMenuSummaryClick(event: MouseEvent) {
+    const summary = event.currentTarget;
+    if (!(summary instanceof HTMLElement)) return;
+    const currentMenu = summary.closest("details");
+    if (!(currentMenu instanceof HTMLDetailsElement)) return;
+    if (event.detail > 0 && hoverOpenedMenu === currentMenu && currentMenu.open) {
+        event.preventDefault();
+        clearMenuHoverCloseTimer();
+        hoverOpenedMenu = null;
     }
 }
 
@@ -2850,6 +3081,17 @@ function handleWindowPointerDown(event: PointerEvent) {
 }
 
 function handleWindowKeyDown(event: KeyboardEvent) {
+    if (showNoteTemplates.value) {
+        if (event.key === "Escape") {
+            showNoteTemplates.value = false;
+            event.preventDefault();
+        } else if (
+            (event.ctrlKey || event.metaKey) &&
+            ["s", "n", "o", "w", "p"].includes(event.key.toLowerCase())
+        )
+            event.preventDefault();
+        return;
+    }
     if (
         workspaceOperationBusy.value &&
         (event.ctrlKey || event.metaKey || event.altKey)
@@ -3573,12 +3815,22 @@ function stringifyError(error: unknown) {
 
 <template>
     <main class="app-shell">
+        <div
+            class="agent-takeover-frame"
+            :class="{ 'is-active': agentActive }"
+            aria-hidden="true"
+        />
         <nav
             class="menu-bar custom-titlebar"
             :aria-label="t('应用菜单', 'Application menu')"
         >
-            <details class="menu-group" @toggle="handleMenuToggle">
-                <summary>{{ t("文件", "File") }}</summary>
+            <details
+                class="menu-group"
+                @toggle="handleMenuToggle"
+                @pointerenter="handleMenuPointerEnter"
+                @pointerleave="handleMenuPointerLeave"
+            >
+                <summary @click="handleMenuSummaryClick">{{ t("文件", "File") }}</summary>
                 <div class="menu-popup">
                     <button
                         v-for="item in fileMenu"
@@ -3638,8 +3890,13 @@ function stringifyError(error: unknown) {
                 </div>
             </details>
 
-            <details class="menu-group" @toggle="handleMenuToggle">
-                <summary>{{ t("编辑", "Edit") }}</summary>
+            <details
+                class="menu-group"
+                @toggle="handleMenuToggle"
+                @pointerenter="handleMenuPointerEnter"
+                @pointerleave="handleMenuPointerLeave"
+            >
+                <summary @click="handleMenuSummaryClick">{{ t("编辑", "Edit") }}</summary>
                 <div class="menu-popup">
                     <button
                         v-for="item in editMenu"
@@ -3656,8 +3913,15 @@ function stringifyError(error: unknown) {
                 </div>
             </details>
 
-            <details class="menu-group" @toggle="handleMenuToggle">
-                <summary>{{ t("格式", "Format") }}</summary>
+            <details
+                class="menu-group"
+                @toggle="handleMenuToggle"
+                @pointerenter="handleMenuPointerEnter"
+                @pointerleave="handleMenuPointerLeave"
+            >
+                <summary @click="handleMenuSummaryClick">
+                    {{ t("格式", "Format") }}
+                </summary>
                 <div class="menu-popup">
                     <button
                         v-for="item in formatMenu"
@@ -3674,8 +3938,15 @@ function stringifyError(error: unknown) {
                 </div>
             </details>
 
-            <details class="menu-group" @toggle="handleMenuToggle">
-                <summary>{{ t("插入", "Insert") }}</summary>
+            <details
+                class="menu-group"
+                @toggle="handleMenuToggle"
+                @pointerenter="handleMenuPointerEnter"
+                @pointerleave="handleMenuPointerLeave"
+            >
+                <summary @click="handleMenuSummaryClick">
+                    {{ t("插入", "Insert") }}
+                </summary>
                 <div class="menu-popup">
                     <button
                         v-for="item in insertMenu"
@@ -3692,8 +3963,13 @@ function stringifyError(error: unknown) {
                 </div>
             </details>
 
-            <details class="menu-group" @toggle="handleMenuToggle">
-                <summary>{{ t("视图", "View") }}</summary>
+            <details
+                class="menu-group"
+                @toggle="handleMenuToggle"
+                @pointerenter="handleMenuPointerEnter"
+                @pointerleave="handleMenuPointerLeave"
+            >
+                <summary @click="handleMenuSummaryClick">{{ t("视图", "View") }}</summary>
                 <div class="menu-popup">
                     <button
                         v-for="item in viewMenu"
@@ -3710,8 +3986,15 @@ function stringifyError(error: unknown) {
                 </div>
             </details>
 
-            <details class="menu-group" @toggle="handleMenuToggle">
-                <summary>{{ t("关于", "About") }}</summary>
+            <details
+                class="menu-group"
+                @toggle="handleMenuToggle"
+                @pointerenter="handleMenuPointerEnter"
+                @pointerleave="handleMenuPointerLeave"
+            >
+                <summary @click="handleMenuSummaryClick">
+                    {{ t("关于", "About") }}
+                </summary>
                 <div class="menu-popup about-popup">
                     <div class="about-card">
                         <strong>{{ APP_NAME }}</strong>
@@ -3719,7 +4002,7 @@ function stringifyError(error: unknown) {
                         <p>
                             {{
                                 t(
-                                    "本地优先的 Markdown 笔记编辑器，像 Word 一样单文件分享，像 Markdown 一样简洁书写。",
+                                    "像 Markdown 一样简洁书写，像 Word 一样方便分享。",
                                     "A local-first Markdown notebook. Share a single file like Word and write with the simplicity of Markdown.",
                                 )
                             }}
@@ -3732,7 +4015,13 @@ function stringifyError(error: unknown) {
                         :disabled="isMenuCommandDisabled('about', item)"
                         @click="runMenuAction(item.action)"
                     >
-                        {{ item.label }}
+                        <span>{{ item.label }}</span>
+                        <span
+                            v-if="item.id === 'about.check-updates'"
+                            class="about-version"
+                        >
+                            {{ APP_VERSION }}
+                        </span>
                     </button>
                 </div>
             </details>
@@ -3827,10 +4116,25 @@ function stringifyError(error: unknown) {
                 />
 
                 <div class="workspace-center">
+                    <AgentSectionReview
+                        v-if="agentReview"
+                        :key="agentReview.proposalId"
+                        :title="
+                            agentReviewDocument?.displayName ??
+                            t('已关闭文档', 'Closed document')
+                        "
+                        :heading="agentReview.heading.text"
+                        :before="agentReview.before"
+                        :after="agentReview.after"
+                        :blocked="agentReviewBlocked"
+                        @accept="acceptAgentReview(agentReview.proposalId)"
+                        @reject="agentBridge.dismissReview(agentReview.proposalId)"
+                    />
                     <section
                         v-if="activeDocument"
                         id="document-editor-panel"
                         class="note-panel"
+                        :class="{ 'note-panel--saving': savingDocumentIds.size > 0 }"
                         role="region"
                         :aria-label="t('文档编辑区', 'Document editor')"
                         :aria-busy="loading"
@@ -3859,9 +4163,11 @@ function stringifyError(error: unknown) {
                                     :readonly="workspaceOperationBusy"
                                     :mode="editorMode"
                                     :source-preview="sourcePreview"
+                                    :show-top-bar="preferences.showTopBar"
                                     :upload-image="registerPastedImage"
                                     :ai-provider="tauriRuntime ? aiProvider : undefined"
                                     @update:model-value="handleEditorUpdate"
+                                    @cursor-change="editorCursor = $event"
                                     @ai-error="handleAiError"
                                     @open-mermaid="openMermaidViewer"
                                 />
@@ -3873,24 +4179,38 @@ function stringifyError(error: unknown) {
                         class="workspace-welcome"
                         :aria-label="t('开始使用 墨笺', 'Welcome to Mora')"
                     >
-                        <div class="workspace-welcome-card">
-                            <p class="workspace-welcome-eyebrow">{{ APP_NAME }}</p>
+                        <div class="workspace-welcome-content">
                             <h1>{{ t("开始写作", "Start writing") }}</h1>
-                            <p>
-                                {{
-                                    t(
-                                        "新建一篇文档，或打开已有文件和工作区文件夹。",
-                                        "Create a document, or open a file or workspace folder.",
-                                    )
-                                }}
-                            </p>
-                            <div class="workspace-welcome-actions">
+                            <div class="workspace-welcome-formats">
                                 <button
                                     type="button"
-                                    class="primary"
-                                    @click="createNewNote()"
+                                    class="workspace-welcome-format"
+                                    @click="createNewNote('markdown')"
                                 >
-                                    {{ t("新建文档", "New document") }}
+                                    <strong>{{
+                                        t("新建 Markdown", "New Markdown")
+                                    }}</strong>
+                                    <span>{{
+                                        t("标准文本文件 · .md", "Plain text file · .md")
+                                    }}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="workspace-welcome-format"
+                                    @click="createNewNote('mdx')"
+                                >
+                                    <strong>{{ t("新建 MDX", "New MDX") }}</strong>
+                                    <span>{{
+                                        t(
+                                            "正文和附件打包 · .mdx",
+                                            "Text and attachments in one file · .mdx",
+                                        )
+                                    }}</span>
+                                </button>
+                            </div>
+                            <div class="workspace-welcome-actions">
+                                <button type="button" @click="showNoteTemplates = true">
+                                    {{ t("从模板新建", "New from template") }}
                                 </button>
                                 <button type="button" @click="openFiles">
                                     {{ t("打开文件", "Open file") }}
@@ -3899,6 +4219,45 @@ function stringifyError(error: unknown) {
                                     {{ t("打开文件夹", "Open folder") }}
                                 </button>
                             </div>
+                            <section
+                                v-if="welcomeRecentFiles.length"
+                                class="workspace-welcome-recent"
+                                aria-labelledby="welcome-recent-heading"
+                            >
+                                <div class="workspace-welcome-recent-header">
+                                    <h2 id="welcome-recent-heading">
+                                        {{ t("最近打开", "Recent files") }}
+                                    </h2>
+                                    <button type="button" @click="showAllRecentFiles">
+                                        {{ t("查看全部", "View all") }}
+                                    </button>
+                                </div>
+                                <ul>
+                                    <li
+                                        v-for="entry in welcomeRecentFiles"
+                                        :key="entry.path"
+                                    >
+                                        <button
+                                            type="button"
+                                            :title="formatRecentFilePath(entry.path)"
+                                            :disabled="loading"
+                                            @click="openRecentFile(entry.path)"
+                                        >
+                                            <svg viewBox="0 0 16 16" aria-hidden="true">
+                                                <path
+                                                    v-if="entry.kind === 'folder'"
+                                                    d="M2 12.5v-9h4l1.5 1.5H14v7.5z"
+                                                />
+                                                <path
+                                                    v-else
+                                                    d="M4 2h5l3 3v9H4zM9 2v3h3"
+                                                />
+                                            </svg>
+                                            {{ formatRecentFileLabel(entry) }}
+                                        </button>
+                                    </li>
+                                </ul>
+                            </section>
                         </div>
                     </section>
                 </div>
@@ -3932,6 +4291,11 @@ function stringifyError(error: unknown) {
             :restore-focus-on-close="restorePaletteFocus"
             @close="closeCommandPalette"
             @run="runPaletteCommand"
+        />
+        <NoteTemplatesDialog
+            v-if="showNoteTemplates"
+            @close="showNoteTemplates = false"
+            @create="createNoteFromTemplate"
         />
         <WorkspaceOperations
             v-if="workspaceOperation"
@@ -4034,7 +4398,9 @@ function stringifyError(error: unknown) {
             :persistent-message="watcherStatusMessage"
             :status-message="statusMessage"
             :progress-message="progressMessage"
+            :cursor="activeDocument ? editorCursor : null"
             :word-count="wordCount"
+            :char-count="charCount"
             :workspace-visible="workspaceVisible"
             :outline-visible="outlineVisible"
             :outline-available="outlineAvailable"
@@ -4106,6 +4472,7 @@ function stringifyError(error: unknown) {
 
 <style>
 @media print {
+    .agent-takeover-frame,
     .menu-bar,
     .workspace-sidebar,
     .toc-sidebar,

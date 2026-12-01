@@ -12,7 +12,8 @@ import { Compartment, EditorState } from "@codemirror/state";
 import { basicSetup, EditorView } from "codemirror";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useScrollActivity } from "../../composables/useScrollActivity";
-import type { EditorCommand, MoraEditorHandle } from "./editorTypes";
+import type { EditorCommand, EditorCursorState, MoraEditorHandle } from "./editorTypes";
+import { sameCursorState, sourceCursorState } from "./cursorState";
 import type { MermaidDiagramSnapshot } from "./mermaidPreview";
 import { transformSourceSelection } from "./sourceTransforms";
 import { extractMarkdownHeadings, normalizeMarkdownHeadingText } from "../../utils/text";
@@ -22,7 +23,10 @@ const props = defineProps<{
     modelValue: string;
     readonly?: boolean;
 }>();
-const emit = defineEmits<{ "update:modelValue": [markdown: string] }>();
+const emit = defineEmits<{
+    "update:modelValue": [markdown: string];
+    "cursor-change": [cursor: EditorCursorState];
+}>();
 
 const editorElement = ref<HTMLDivElement>();
 const scrollElement = ref<HTMLElement>();
@@ -35,6 +39,14 @@ let applyingExternalValue = false;
 let activeDocumentId = props.documentId;
 const states = new Map<string, { state: EditorState; scrollTop: number }>();
 let pendingReleasedDocumentId: string | null = null;
+let lastCursor: EditorCursorState | null = null;
+
+function emitCursorState(state: EditorState): void {
+    const next = sourceCursorState(state);
+    if (sameCursorState(lastCursor, next)) return;
+    lastCursor = next;
+    emit("cursor-change", next);
+}
 
 function createState(markdownValue: string): EditorState {
     return EditorState.create({
@@ -50,6 +62,9 @@ function createState(markdownValue: string): EditorState {
                         pendingReleasedDocumentId = null;
                     }
                     emit("update:modelValue", update.state.doc.toString());
+                }
+                if (update.selectionSet || update.docChanged) {
+                    emitCursorState(update.state);
                 }
             }),
         ],
@@ -76,6 +91,7 @@ function replaceActiveState(value: string): void {
         effects: editableCompartment.reconfigure(EditorView.editable.of(!props.readonly)),
     });
     editorView.scrollDOM.scrollTop = 0;
+    emitCursorState(editorView.state);
 }
 
 function switchDocument(nextId: string, value: string): void {
@@ -108,6 +124,7 @@ function switchDocument(nextId: string, value: string): void {
     });
     editorView.scrollDOM.scrollTop = cached?.scrollTop ?? 0;
     activeDocumentId = nextId;
+    emitCursorState(editorView.state);
 }
 
 onMounted(() => {
@@ -118,6 +135,7 @@ onMounted(() => {
         parent: editorElement.value,
     });
     scrollElement.value = editorView.scrollDOM;
+    emitCursorState(editorView.state);
 });
 
 watch(
@@ -148,6 +166,7 @@ onBeforeUnmount(() => {
     editorView = undefined;
     states.clear();
     pendingReleasedDocumentId = null;
+    lastCursor = null;
 });
 
 function focus(): void {

@@ -750,6 +750,7 @@ fn snapshot_with_content(content: String) -> AgentDocumentSnapshot {
             id: "doc-1".into(),
             path: None,
             title: "Profile".into(),
+            active: true,
             dirty: true,
             conflict: false,
             unavailable: false,

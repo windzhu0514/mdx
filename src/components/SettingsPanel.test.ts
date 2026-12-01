@@ -35,9 +35,10 @@ function settingsProps() {
 }
 
 describe("SettingsPanel", () => {
-    it("提供默认关闭的自动保存原文件开关", async () => {
+    it("在编辑器偏好中提供自动保存和顶部工具栏开关", async () => {
         const update = vi.fn();
         const host = document.createElement("div");
+        document.body.append(host);
         const app = createApp({
             render: () => h(SettingsPanel, { ...settingsProps(), onUpdate: update }),
         });
@@ -55,6 +56,12 @@ describe("SettingsPanel", () => {
         toggle!.checked = true;
         toggle!.dispatchEvent(new Event("change"));
         expect(update).toHaveBeenCalledWith({ autoSave: true });
+        const toolbarToggle = host.querySelector<HTMLInputElement>(
+            '[aria-label="显示顶部工具栏"]',
+        )!;
+        expect(toolbarToggle.checked).toBe(true);
+        toolbarToggle.click();
+        expect(update).toHaveBeenCalledWith({ showTopBar: false });
     });
     it("renders a non-modal categorized workspace with a semantic live preview", async () => {
         const close = vi.fn();

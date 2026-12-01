@@ -48,6 +48,7 @@ type TreeRow = {
     statuses: string[];
     documentId: string | null;
     folderPath: string | null;
+    managementRoot: string | null;
 };
 
 const props = defineProps<{
@@ -149,6 +150,7 @@ function entryRows(
             statuses: document ? documentStatuses(document) : [],
             documentId: document?.id ?? null,
             folderPath: null,
+            managementRoot: owner,
         });
         if (directory && expanded)
             rows.push(...entryRows(entry.children, depth + 1, root));
@@ -171,6 +173,7 @@ const folderRows = computed<TreeRow[]>(() => {
             statuses: folderStatuses(folder),
             documentId: null,
             folderPath: folder.path,
+            managementRoot: folder.path,
         });
         if (expanded) rows.push(...entryRows(folder.entries, 2, folder.path));
     }
@@ -189,6 +192,10 @@ const documentRows = computed<TreeRow[]>(() =>
         statuses: documentStatuses(document),
         documentId: document.id,
         folderPath: null,
+        managementRoot: owningRoot(
+            document.path ?? document.importSourcePath ?? "",
+            roots.value,
+        ),
     })),
 );
 
@@ -392,12 +399,15 @@ function onPointerUp(event: PointerEvent) {
                 aria-labelledby="open-documents-heading"
             >
                 <h2 id="open-documents-heading">{{ t("文件", "File") }}</h2>
-                <div class="workspace-empty">
+                <div class="workspace-open-actions">
                     <button
                         type="button"
                         :aria-label="t('打开文件', 'Open file')"
                         @click="emit('open-file')"
                     >
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="M4 2h5l3 3v9H4zM9 2v3h3" />
+                        </svg>
                         {{ t("打开文件", "Open file") }}
                     </button>
                 </div>
@@ -435,24 +445,6 @@ function onPointerUp(event: PointerEvent) {
                             @click="selectRow(row)"
                             @focus="rovingKey = row.key"
                         >
-                            <button
-                                v-if="owningRoot(row.path, roots)"
-                                type="button"
-                                class="workspace-row-action"
-                                :aria-label="
-                                    t(`管理 ${row.label}`, `Manage ${row.label}`)
-                                "
-                                @click.stop="
-                                    emit(
-                                        'manage',
-                                        row.path,
-                                        owningRoot(row.path, roots)!,
-                                        row.kind === 'folder' || row.kind === 'directory',
-                                    )
-                                "
-                            >
-                                ⋯
-                            </button>
                             <div
                                 class="workspace-tree-item"
                                 :class="{ active: row.active }"
@@ -461,10 +453,13 @@ function onPointerUp(event: PointerEvent) {
                                 }"
                             >
                                 <span
-                                    v-if="row.expanded !== null"
+                                    v-if="row.kind !== 'document'"
                                     class="workspace-disclosure"
+                                    aria-hidden="true"
                                 >
-                                    {{ row.expanded ? "⌄" : "›" }}
+                                    <svg v-if="row.expanded !== null" viewBox="0 0 16 16">
+                                        <path d="m6 4 4 4-4 4" />
+                                    </svg>
                                 </span>
                                 <span class="workspace-name">{{ row.label }}</span>
                                 <span
@@ -476,10 +471,31 @@ function onPointerUp(event: PointerEvent) {
                                 </span>
                             </div>
                             <span
-                                v-if="row.kind === 'document'"
+                                v-if="row.managementRoot || row.kind === 'document'"
                                 class="workspace-row-actions"
                             >
                                 <button
+                                    v-if="row.managementRoot"
+                                    type="button"
+                                    class="workspace-row-action"
+                                    :aria-label="
+                                        t(`管理 ${row.label}`, `Manage ${row.label}`)
+                                    "
+                                    :title="t('管理', 'Manage')"
+                                    @click.stop="
+                                        emit(
+                                            'manage',
+                                            row.path,
+                                            row.managementRoot,
+                                            row.kind === 'folder' ||
+                                                row.kind === 'directory',
+                                        )
+                                    "
+                                >
+                                    ⋯
+                                </button>
+                                <button
+                                    v-if="row.kind === 'document'"
                                     type="button"
                                     class="workspace-row-action"
                                     :aria-label="
@@ -490,36 +506,33 @@ function onPointerUp(event: PointerEvent) {
                                 >
                                     ×
                                 </button>
-                            </span>
-                            <span
-                                v-else-if="row.kind === 'folder'"
-                                class="workspace-row-actions"
-                            >
-                                <button
-                                    type="button"
-                                    class="workspace-row-action"
-                                    :aria-label="
-                                        t(`刷新 ${row.label}`, `Refresh ${row.label}`)
-                                    "
-                                    :title="t('刷新文件夹', 'Refresh folder')"
-                                    @click.stop="refreshFolder(row.folderPath)"
-                                >
-                                    ↻
-                                </button>
-                                <button
-                                    type="button"
-                                    class="workspace-row-action"
-                                    :aria-label="
-                                        t(
-                                            `关闭文件夹 ${row.label}`,
-                                            `Close folder ${row.label}`,
-                                        )
-                                    "
-                                    :title="t('关闭文件夹', 'Close folder')"
-                                    @click.stop="closeFolder(row.folderPath)"
-                                >
-                                    ×
-                                </button>
+                                <template v-if="row.kind === 'folder'">
+                                    <button
+                                        type="button"
+                                        class="workspace-row-action"
+                                        :aria-label="
+                                            t(`刷新 ${row.label}`, `Refresh ${row.label}`)
+                                        "
+                                        :title="t('刷新文件夹', 'Refresh folder')"
+                                        @click.stop="refreshFolder(row.folderPath)"
+                                    >
+                                        ↻
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="workspace-row-action"
+                                        :aria-label="
+                                            t(
+                                                `关闭文件夹 ${row.label}`,
+                                                `Close folder ${row.label}`,
+                                            )
+                                        "
+                                        :title="t('关闭文件夹', 'Close folder')"
+                                        @click.stop="closeFolder(row.folderPath)"
+                                    >
+                                        ×
+                                    </button>
+                                </template>
                             </span>
                         </div>
                     </template>
@@ -531,13 +544,16 @@ function onPointerUp(event: PointerEvent) {
                 aria-labelledby="workspace-folders-heading"
             >
                 <h2 id="workspace-folders-heading">{{ t("文件夹", "Folder") }}</h2>
-                <div class="workspace-empty">
+                <div class="workspace-open-actions">
                     <button
                         :ref="setOpenFolderButton"
                         type="button"
                         :aria-label="t('打开文件夹', 'Open folder')"
                         @click="emit('open-folder')"
                     >
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="M2 12.5v-9h4l1.5 1.5H14v7.5z" />
+                        </svg>
                         {{ t("打开文件夹", "Open folder") }}
                     </button>
                 </div>

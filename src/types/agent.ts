@@ -11,6 +11,10 @@ export const AGENT_ERROR_CODES = [
     "DOCUMENT_BUSY",
     "SAVE_AS_REQUIRED",
     "REVISION_CONFLICT",
+    "SECTION_NOT_FOUND",
+    "INVALID_SECTION_PATCH",
+    "REVIEW_PENDING",
+    "DOCUMENT_NOT_ACTIVE",
     "DISK_CONFLICT",
     "INVALID_MDX",
     "REQUEST_TOO_LARGE",
@@ -27,6 +31,7 @@ export type AgentDocumentSummary = {
     id: string;
     path: string | null;
     title: string;
+    active: boolean;
     dirty: boolean;
     conflict: boolean;
     unavailable: boolean;
@@ -40,6 +45,39 @@ export type AgentDocumentSnapshot = AgentDocumentSummary & {
 };
 
 export type AgentMutationResult = AgentDocumentSummary;
+
+export type AgentWorkspace = {
+    documents: AgentDocumentSummary[];
+    folders: { path: string; name: string; unavailable: boolean }[];
+};
+
+export type AgentHeading = { id: number; text: string; level: number };
+
+export type AgentSelection = { content: string; format: "markdown" | "text" };
+
+type AgentDocumentExcerpt = { id: string; liveRevision: string } & (
+    | { view: "outline"; headings: AgentHeading[] }
+    | { view: "section"; heading: AgentHeading; content: string }
+    | ({ view: "selection" } & AgentSelection)
+);
+
+export type AgentSectionEdit =
+    | { operation: "replace"; oldText: string; newText: string }
+    | { operation: "append"; content: string };
+
+type AgentReadParams = { documentId: string } & (
+    | { view?: "full" | "outline" | "selection" }
+    | { view: "section"; sectionId: number; baseLiveRevision: string }
+);
+
+export type AgentSectionEditParams = {
+    documentId: string;
+    baseLiveRevision: string;
+    sectionId: number;
+    edit: AgentSectionEdit;
+};
+
+export type AgentEditProposal = { proposalId: string; status: "pendingReview" };
 
 export type AgentBridgeStatus = {
     enabled: boolean;
@@ -71,8 +109,16 @@ export type AgentFrontendRequest = AgentDispatchIdentity &
               params: Record<string, never>;
           }
         | {
+              method: "listWorkspace";
+              params: Record<string, never>;
+          }
+        | {
               method: "readDocument";
-              params: { documentId: string };
+              params: AgentReadParams;
+          }
+        | {
+              method: "proposeSectionEdit";
+              params: AgentSectionEditParams;
           }
         | {
               method: "replaceDocument";
@@ -98,7 +144,12 @@ export type AgentFrontendResponse = AgentDispatchIdentity &
     (
         | {
               result:
-                  AgentDocumentSummary[] | AgentDocumentSnapshot | AgentMutationResult;
+                  | AgentDocumentSummary[]
+                  | AgentDocumentSnapshot
+                  | AgentMutationResult
+                  | AgentWorkspace
+                  | AgentDocumentExcerpt
+                  | AgentEditProposal;
               error?: never;
           }
         | {

@@ -333,6 +333,7 @@ export type EditorPreferences = {
     lineHeight: number;
     contentWidth: number;
     showToc: boolean;
+    showTopBar: boolean;
     aiBaseUrl: string;
     aiModel: string;
     agentAccessEnabled: boolean;
@@ -358,6 +359,7 @@ export const DEFAULT_PREFERENCES: EditorPreferences = {
     lineHeight: 1.75,
     contentWidth: 820,
     showToc: true,
+    showTopBar: true,
     aiBaseUrl: "",
     aiModel: "",
     agentAccessEnabled: false,
@@ -419,6 +421,10 @@ export function normalizePreferences(
             typeof value.showToc === "boolean"
                 ? value.showToc
                 : DEFAULT_PREFERENCES.showToc,
+        showTopBar:
+            typeof value.showTopBar === "boolean"
+                ? value.showTopBar
+                : DEFAULT_PREFERENCES.showTopBar,
         aiBaseUrl: text(value.aiBaseUrl),
         aiModel: text(value.aiModel),
         agentAccessEnabled:

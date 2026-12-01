@@ -3,10 +3,11 @@
 import { createApp, h, nextTick, ref, type Ref } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MoraAIProvider } from "../../ai/openAICompatible";
-import type { MoraEditorHandle } from "./editorTypes";
+import type { EditorCursorState, MoraEditorHandle } from "./editorTypes";
 import type { MermaidViewerRequest } from "./mermaidPreview";
 import { locale } from "../../i18n";
 import { placeholderConfig } from "@milkdown/crepe/feature/placeholder";
+import { replaceAll } from "@milkdown/kit/utils";
 import MilkdownEditor from "./MilkdownEditor.vue";
 
 const mocks = vi.hoisted(() => {
@@ -19,9 +20,11 @@ const mocks = vi.hoisted(() => {
     }));
     const editorView = {
         focus: vi.fn(),
+        coordsAtPos: vi.fn(() => ({ top: 480 })),
         state: {
             doc: {
                 content: { size: 8 },
+                eq: (_other: unknown): boolean => false,
                 descendants: vi.fn<
                     (
                         visit: (
@@ -54,6 +57,7 @@ const mocks = vi.hoisted(() => {
     const commands = { call: vi.fn() };
     const parser = vi.fn((markdown: string) => ({
         content: { size: markdown.length },
+        eq: (other: { parsedMarkdown?: string }) => other.parsedMarkdown === markdown,
         descendants: vi.fn(),
         parsedMarkdown: markdown,
         textBetween: vi.fn(() => ""),
@@ -76,7 +80,15 @@ const mocks = vi.hoisted(() => {
         create: ReturnType<typeof vi.fn>;
         destroy: ReturnType<typeof vi.fn>;
         setReadonly: ReturnType<typeof vi.fn>;
-        markdownUpdated?: (context: unknown, markdown: string) => void;
+        emitUpdate?: (markdown: string) => void;
+        emitSelection?: (selection: {
+            from: number;
+            to: number;
+            head?: number;
+            empty?: boolean;
+            $head?: { doc: unknown };
+            $to?: { parentOffset: number };
+        }) => void;
         editor: { action: ReturnType<typeof vi.fn> };
     }> = [];
 
@@ -108,6 +120,7 @@ vi.mock("@milkdown/crepe", () => {
     class Crepe {
         static Feature = {
             AI: "ai",
+            TopBar: "top-bar",
             CodeMirror: "code-mirror",
             ImageBlock: "image-block",
         };
@@ -130,7 +143,10 @@ vi.mock("@milkdown/crepe", () => {
                                   ? mocks.editorView
                                   : key === "parser"
                                     ? mocks.parser
-                                    : mocks.commands,
+                                    : key === "serializer"
+                                      ? (doc: { parsedMarkdown: string }) =>
+                                            doc.parsedMarkdown
+                                      : mocks.commands,
                       })
                     : action,
             ),
@@ -138,15 +154,40 @@ vi.mock("@milkdown/crepe", () => {
         readonly on = vi.fn(
             (
                 configure: (listeners: {
-                    markdownUpdated: (
-                        listener: (context: unknown, markdown: string) => void,
+                    updated: (listener: (context: unknown, doc: unknown) => void) => void;
+                    selectionUpdated?: (
+                        listener: (context: unknown, selection: unknown) => void,
                     ) => void;
                 }) => void,
             ) => {
                 configure({
-                    markdownUpdated: (listener) => {
+                    updated: (listener) => {
                         const instance = mocks.instances[mocks.instances.length - 1];
-                        if (instance) instance.markdownUpdated = listener;
+                        if (instance)
+                            instance.emitUpdate = (markdown) => {
+                                const doc = mocks.parser(
+                                    markdown,
+                                ) as typeof mocks.editorView.state.doc;
+                                const current = mocks.editorView.state.doc;
+                                try {
+                                    mocks.editorView.state.doc = doc;
+                                    this.editor.action((ctx: unknown) =>
+                                        listener(ctx, doc),
+                                    );
+                                } finally {
+                                    mocks.editorView.state.doc = current;
+                                }
+                            };
+                    },
+                    selectionUpdated: (listener) => {
+                        const instance = mocks.instances[mocks.instances.length - 1];
+                        if (instance) {
+                            instance.emitSelection = (selection) => {
+                                this.editor.action((ctx: unknown) =>
+                                    listener(ctx, selection),
+                                );
+                            };
+                        }
                     },
                 });
                 return this;
@@ -171,6 +212,7 @@ vi.mock("@milkdown/kit/core", () => ({
     commandsCtx: "commands",
     editorViewCtx: "editor-view",
     parserCtx: "parser",
+    serializerCtx: "serializer",
 }));
 
 vi.mock("@milkdown/crepe/feature/ai", () => ({
@@ -179,7 +221,7 @@ vi.mock("@milkdown/crepe/feature/ai", () => ({
 
 vi.mock("@milkdown/kit/utils", () => ({
     getMarkdown: vi.fn(() => () => mocks.selectedMarkdown),
-    replaceAll: vi.fn((markdown: string) => ({ kind: "replace-all", markdown })),
+    replaceAll: vi.fn(() => () => undefined),
     replaceRange: vi.fn((markdown: string, range: { from: number; to: number }) => ({
         kind: "replace-range",
         markdown,
@@ -229,6 +271,7 @@ type MountedEditor = {
     errors: string[];
     mermaidRequests: MermaidViewerRequest[];
     updates: string[];
+    cursors: EditorCursorState[];
     unmount: () => void;
 };
 
@@ -268,6 +311,7 @@ function mountEditor(
     const errors: string[] = [];
     const mermaidRequests: MermaidViewerRequest[] = [];
     const updates: string[] = [];
+    const cursors: EditorCursorState[] = [];
     const handle = ref<MoraEditorHandle | null>(null);
     const value = ref(markdown);
     const readonlyValue = ref(readonly);
@@ -284,6 +328,8 @@ function mountEditor(
                     onAiError: (message: string) => errors.push(message),
                     onOpenMermaid: (request: MermaidViewerRequest) =>
                         mermaidRequests.push(request),
+                    "onCursor-change": (cursor: EditorCursorState) =>
+                        cursors.push(cursor),
                     "onUpdate:modelValue": (updated: string) => {
                         updates.push(updated);
                         value.value = updated;
@@ -304,6 +350,7 @@ function mountEditor(
         errors,
         mermaidRequests,
         updates,
+        cursors,
         unmount: () => {
             app.unmount();
             host.remove();
@@ -319,6 +366,8 @@ afterEach(() => {
     mocks.instances.length = 0;
     mocks.commands.call.mockClear();
     mocks.editorView.focus.mockClear();
+    mocks.editorView.coordsAtPos.mockClear();
+    vi.mocked(replaceAll).mockClear();
     mocks.editorView.dispatch.mockClear();
     mocks.editorView.updateState.mockClear();
     mocks.editorView.scrollDOM.scrollTop = 0;
@@ -580,15 +629,12 @@ describe("MilkdownEditor", () => {
         expect(crepe.create).toHaveBeenCalledTimes(1);
         expect(crepe.setReadonly).toHaveBeenCalledWith(true);
 
-        crepe.markdownUpdated?.(undefined, "# 编辑后");
+        crepe.emitUpdate?.("# 编辑后");
         expect(editor.updates).toEqual(["# 编辑后"]);
 
         editor.markdown.value = "# 来自父组件";
         await nextTick();
-        expect(crepe.editor.action).toHaveBeenLastCalledWith({
-            kind: "replace-all",
-            markdown: "# 来自父组件",
-        });
+        expect(replaceAll).toHaveBeenLastCalledWith("# 来自父组件");
 
         editor.unmount();
         await flushPromises();
@@ -642,9 +688,7 @@ describe("MilkdownEditor", () => {
         });
     });
 
-    it("finds a heading by TOC text and scrolls it into view with a ProseMirror transaction", async () => {
-        const scrollIntoView = vi.fn(() => ({ kind: "scrolled-selection" }));
-        const setSelection = vi.fn(() => ({ scrollIntoView }));
+    it("scrolls the editor to the heading without relying on editor focus", async () => {
         mocks.editorView.state.doc.descendants = vi.fn((visit) => {
             visit(
                 {
@@ -654,18 +698,15 @@ describe("MilkdownEditor", () => {
                 4,
             );
         });
-        mocks.editorView.state.tr.setSelection = setSelection;
         const editor = mountEditor();
         cleanup = editor.unmount;
         await nextTick();
         await flushPromises();
 
         expect(editor.handle.value?.scrollToHeading("目标标题")).toBe(true);
-        expect(setSelection).toHaveBeenCalledWith({ position: 5 });
-        expect(scrollIntoView).toHaveBeenCalledTimes(1);
-        expect(mocks.editorView.dispatch).toHaveBeenLastCalledWith({
-            kind: "scrolled-selection",
-        });
+        expect(mocks.editorView.coordsAtPos).toHaveBeenCalledWith(5);
+        expect(editor.host.querySelector(".milkdown-editor")?.scrollTop).toBe(468);
+        expect(mocks.editorView.dispatch).not.toHaveBeenCalled();
         expect(editor.handle.value?.scrollToHeading("不存在")).toBe(false);
     });
 
@@ -685,11 +726,7 @@ describe("MilkdownEditor", () => {
 
         deferred.resolve();
         await flushPromises();
-        expect(crepe.editor.action).toHaveBeenCalledTimes(1);
-        expect(crepe.editor.action).toHaveBeenLastCalledWith({
-            kind: "replace-all",
-            markdown: "# 最新值",
-        });
+        expect(replaceAll).toHaveBeenCalledExactlyOnceWith("# 最新值");
     });
 
     it("switches ProseMirror states and aborts AI before changing documents", async () => {
@@ -715,10 +752,7 @@ describe("MilkdownEditor", () => {
         expect(mocks.commands.call.mock.invocationCallOrder[0]).toBeLessThan(
             mocks.editorView.updateState.mock.invocationCallOrder[0],
         );
-        expect(mocks.instances[0].editor.action).not.toHaveBeenCalledWith({
-            kind: "replace-all",
-            markdown: "# B",
-        });
+        expect(replaceAll).not.toHaveBeenCalledWith("# B");
 
         if (root) root.scrollTop = 20;
         editor.documentId.value = "doc-a";
@@ -986,10 +1020,40 @@ describe("MilkdownEditor", () => {
         const crepe = mocks.instances[0];
         editor.unmount();
         await flushPromises();
-        crepe.markdownUpdated?.(undefined, "# 旧实例更新");
+        crepe.emitUpdate?.("# 旧实例更新");
 
         expect(editor.updates).toEqual([]);
         expect(editor.markdown.value).toBe("# 保持原值");
+    });
+
+    it("emits cursor-change when Crepe selectionUpdated fires", async () => {
+        const editor = mountEditor("# 初始\n正文");
+        await nextTick();
+        await flushPromises();
+
+        const crepe = mocks.instances[0];
+        const docText = "第一行\n第二行测试";
+        const simulatedDoc = {
+            content: { size: docText.length },
+            textBetween: (from: number, to: number) => docText.slice(from, to),
+        };
+        crepe.emitSelection?.({
+            from: 4,
+            to: 9,
+            head: 9,
+            empty: false,
+            $head: { doc: simulatedDoc },
+            $to: { parentOffset: 5 },
+        });
+
+        expect(editor.cursors[editor.cursors.length - 1]).toEqual({
+            line: 2,
+            column: 6,
+            selectedLines: 1,
+            selectedWords: 5,
+            selectedChars: 5,
+            allSelected: false,
+        });
     });
 });
 
@@ -1003,7 +1067,7 @@ it("切换编辑器语言通过公开配置更新占位文案，并保留编辑�
     try {
         locale.value = "en";
         await nextTick();
-        expect(mocks.localeConfigs.get(placeholderConfig.key)).toMatchObject({
+        expect(mocks.localeConfigs.get(placeholderConfig.key.name)).toMatchObject({
             text: "Start writing…",
         });
         expect(mocks.instances.length).toBe(count);

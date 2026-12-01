@@ -68,7 +68,7 @@ jobs:
             - name: Build frontend
               run: npm run build
 
-            - name: Prepare mora-agent test sidecar
+            - name: Prepare mora-cli test sidecar
               env:
                   TAURI_ENV_DEBUG: "true"
               run: npm run prepare:agent
@@ -142,7 +142,7 @@ jobs:
             - name: Fetch locked dependency sources for license metadata
               run: cargo fetch --manifest-path src-tauri/Cargo.toml --locked
 
-            - name: Prepare target-specific mora-agent sidecar
+            - name: Prepare target-specific mora-cli sidecar
               env:
                   TAURI_ENV_DEBUG: "true"
               run: npm run prepare:agent -- --target ${{ matrix.target }}
@@ -171,7 +171,7 @@ jobs:
                   mv "${archive}" "${normalized}"
                   mv "${archive}.sig" "${normalized}.sig"
 
-            - name: Verify mora-agent sidecar
+            - name: Verify mora-cli sidecar
               run: node scripts/prepare-agent-sidecar.mjs --check --target ${{ matrix.target }}
 
             - name: Upload platform release artifact

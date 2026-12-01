@@ -24,7 +24,7 @@ import {
 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const AGENT_NAME = "mora-agent";
+const AGENT_NAME = "mora-cli";
 const TARGET_TRIPLE_PATTERN = /^[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+){2,}$/;
 const DEFAULT_FILE_SYSTEM = {
     access,
@@ -115,7 +115,7 @@ export async function prepareAgentSidecar({
             fs,
         });
         if (initialCleanupErrors.length > 0) {
-            throw cleanupError("Initial mora-agent cleanup failed", initialCleanupErrors);
+            throw cleanupError("Initial mora-cli cleanup failed", initialCleanupErrors);
         }
 
         const build = await runCommand("cargo", cargoBuildArgs(target, debug), {
@@ -124,7 +124,7 @@ export async function prepareAgentSidecar({
             stdio: "inherit",
         });
         assertCommandSucceeded("cargo build", build);
-        await assertExecutable(paths.compiledPath, "Compiled mora-agent", targetDir, fs);
+        await assertExecutable(paths.compiledPath, "Compiled mora-cli", targetDir, fs);
 
         if (target === hostTarget) {
             await verifyHelp(paths.compiledPath, rootDir, env, runCommand);
@@ -171,7 +171,7 @@ export async function prepareAgentSidecar({
             fs,
         });
         if (cleanupErrors.length > 0) {
-            throw cleanupError(`${errorMessage(error)}; mora-agent cleanup also failed`, [
+            throw cleanupError(`${errorMessage(error)}; mora-cli cleanup also failed`, [
                 error,
                 ...cleanupErrors,
             ]);
@@ -215,15 +215,15 @@ async function verifyPreparedArtifacts({
     runCommand,
     fs,
 }) {
-    await assertExecutable(compiledPath, "Compiled mora-agent", targetDir, fs);
-    await assertExecutable(sidecarPath, "Tauri mora-agent sidecar", binariesRoot, fs);
+    await assertExecutable(compiledPath, "Compiled mora-cli", targetDir, fs);
+    await assertExecutable(sidecarPath, "Tauri mora-cli sidecar", binariesRoot, fs);
     const [compiled, sidecar] = await Promise.all([
         fs.readFile(compiledPath),
         fs.readFile(sidecarPath),
     ]);
     if (!compiled.equals(sidecar)) {
         throw new Error(
-            `Tauri sidecar does not match the compiled mora-agent: ${sidecarPath}`,
+            `Tauri sidecar does not match the compiled mora-cli: ${sidecarPath}`,
         );
     }
     if (native) {
@@ -241,7 +241,7 @@ async function verifyHelp(executable, rootDir, env, runCommand) {
 }
 
 async function copyExecutable(source, sourceRoot, destination, destinationRoot, fs) {
-    await assertExecutable(source, "Compiled mora-agent", sourceRoot, fs);
+    await assertExecutable(source, "Compiled mora-cli", sourceRoot, fs);
     const [sourceStat, sourceContent] = await Promise.all([
         fs.lstat(source),
         fs.readFile(source),
@@ -286,14 +286,14 @@ async function copyExecutable(source, sourceRoot, destination, destinationRoot, 
         await assertParentUnchanged(parentSnapshot, fs);
         await fs.rename(temporaryPath, safeDestination);
         temporaryCreated = false;
-        await assertExecutable(safeDestination, "Copied mora-agent", destinationRoot, fs);
+        await assertExecutable(safeDestination, "Copied mora-cli", destinationRoot, fs);
     } catch (error) {
         if (temporaryCreated) {
             try {
                 await safeUnlink(destinationRoot, temporaryPath, fs);
             } catch (cleanupFailure) {
                 throw cleanupError(
-                    `${errorMessage(error)}; temporary mora-agent cleanup failed`,
+                    `${errorMessage(error)}; temporary mora-cli cleanup failed`,
                     [error, cleanupFailure],
                 );
             }
@@ -306,7 +306,7 @@ async function assertReplaceableFile(path, fs) {
     try {
         const fileStat = await fs.lstat(path);
         if (!fileStat.isFile() && !fileStat.isSymbolicLink()) {
-            throw new Error(`Refusing to replace non-file mora-agent path: ${path}`);
+            throw new Error(`Refusing to replace non-file mora-cli path: ${path}`);
         }
     } catch (error) {
         if (error?.code !== "ENOENT") {
@@ -480,7 +480,7 @@ async function safeUnlink(root, candidate, fs) {
         throw error;
     }
     if (!fileStat.isFile() && !fileStat.isSymbolicLink()) {
-        throw new Error(`Refusing to remove non-file mora-agent path: ${safePath}`);
+        throw new Error(`Refusing to remove non-file mora-cli path: ${safePath}`);
     }
     await fs.beforeUnlink?.({ path: safePath });
     await assertParentUnchanged(parentSnapshot, fs);
@@ -498,7 +498,7 @@ async function snapshotSafeParent(root, parent, fs) {
         fs.lstat(safeParent),
     ]);
     if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
-        throw new Error(`Unsafe mora-agent parent directory: ${safeParent}`);
+        throw new Error(`Unsafe mora-cli parent directory: ${safeParent}`);
     }
     assertContainedOrEqual(rootRealPath, parentRealPath);
     return {
@@ -517,7 +517,7 @@ async function assertParentUnchanged(snapshot, fs) {
         current.dev !== snapshot.dev ||
         current.ino !== snapshot.ino
     ) {
-        throw new Error(`Unsafe mora-agent parent changed: ${snapshot.path}`);
+        throw new Error(`Unsafe mora-cli parent changed: ${snapshot.path}`);
     }
 }
 
@@ -526,7 +526,7 @@ function assertContained(root, candidate) {
     const resolvedCandidate = resolve(candidate);
     if (!isContained(resolvedRoot, resolvedCandidate)) {
         throw new Error(
-            `Unsafe mora-agent path escapes controlled root ${resolvedRoot}: ${resolvedCandidate}`,
+            `Unsafe mora-cli path escapes controlled root ${resolvedRoot}: ${resolvedCandidate}`,
         );
     }
     return resolvedCandidate;
@@ -540,7 +540,7 @@ function assertContainedOrEqual(root, candidate) {
         !isContained(resolvedRoot, resolvedCandidate)
     ) {
         throw new Error(
-            `Unsafe mora-agent path escapes controlled root ${resolvedRoot}: ${resolvedCandidate}`,
+            `Unsafe mora-cli path escapes controlled root ${resolvedRoot}: ${resolvedCandidate}`,
         );
     }
     return resolvedCandidate;
@@ -694,9 +694,7 @@ function repositoryRoot() {
 
 export async function main() {
     const result = await prepareAgentSidecar();
-    console.log(
-        `Prepared mora-agent sidecar for ${result.target}: ${result.sidecarPath}`,
-    );
+    console.log(`Prepared mora-cli sidecar for ${result.target}: ${result.sidecarPath}`);
 }
 
 const entryPoint = process.argv[1]

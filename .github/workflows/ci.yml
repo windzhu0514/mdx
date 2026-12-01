@@ -60,7 +60,7 @@ jobs:
             - name: Build frontend
               run: npm run build
 
-            - name: Prepare mora-agent test sidecar
+            - name: Prepare mora-cli test sidecar
               env:
                   TAURI_ENV_DEBUG: "true"
               run: npm run prepare:agent

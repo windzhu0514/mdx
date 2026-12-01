@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+    countCharacters,
     countNonWhitespaceCharacters,
     documentNameFromPath,
     extractMarkdownHeadings,
@@ -22,6 +23,12 @@ describe("documentNameFromPath", () => {
 describe("countNonWhitespaceCharacters", () => {
     it("忽略空白并按 Unicode 字符计数", () => {
         expect(countNonWhitespaceCharacters("你 好\n😀")).toBe(3);
+    });
+});
+
+describe("countCharacters", () => {
+    it("统计包含空白与换行的 Unicode 字符数并统一 CRLF", () => {
+        expect(countCharacters("你 好\r\n😀")).toBe(5);
     });
 });
 

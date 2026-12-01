@@ -6,12 +6,31 @@ use std::path::Path;
 
 pub const MAX_RECENT_FILES: usize = 50;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecentEntryKind {
+    #[default]
+    File,
+    Folder,
+}
+
+impl RecentEntryKind {
+    fn is_available(self, path: &Path) -> bool {
+        match self {
+            Self::File => path.is_file(),
+            Self::Folder => path.is_dir(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentFileEntry {
     pub path: String,
     pub title: String,
     pub last_opened_at: String,
+    #[serde(default)]
+    pub kind: RecentEntryKind,
     #[serde(default)]
     pub available: bool,
 }
@@ -21,6 +40,7 @@ pub fn push_recent_entry(
     path: String,
     title: String,
     opened_at: String,
+    kind: RecentEntryKind,
 ) -> Result<Vec<RecentFileEntry>, String> {
     let normalized = normalize_path(Path::new(&path))?;
     let identity = path_identity(Path::new(&normalized))?;
@@ -32,7 +52,8 @@ pub fn push_recent_entry(
             path: normalized.clone(),
             title,
             last_opened_at: opened_at,
-            available: Path::new(&normalized).is_file(),
+            kind,
+            available: kind.is_available(Path::new(&normalized)),
         },
     );
     entries.truncate(MAX_RECENT_FILES);
@@ -63,7 +84,7 @@ pub fn read_recent_file(path: &Path) -> Result<Vec<RecentFileEntry>, String> {
             .unwrap_or(true)
     });
     for entry in &mut entries {
-        entry.available = Path::new(&entry.path).is_file();
+        entry.available = entry.kind.is_available(Path::new(&entry.path));
     }
     entries.truncate(MAX_RECENT_FILES);
     Ok(entries)

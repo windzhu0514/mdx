@@ -49,8 +49,8 @@ pub use note_index::{
 };
 pub use path_identity::{normalize_path, path_identity};
 pub use recent_files::{
-    push_recent_entry, read_recent_file, remove_recent_entry, write_recent_file, RecentFileEntry,
-    MAX_RECENT_FILES,
+    push_recent_entry, read_recent_file, remove_recent_entry, write_recent_file, RecentEntryKind,
+    RecentFileEntry, MAX_RECENT_FILES,
 };
 pub use resource_import::{
     import_resource_file, infer_mime_type, resource_path_for, ImportedResource,
@@ -867,12 +867,14 @@ fn push_recent_file(
     app: AppHandle,
     path: String,
     title: String,
+    kind: Option<RecentEntryKind>,
 ) -> Result<Vec<RecentFileEntry>, String> {
     let recent_files = push_recent_entry(
         read_recent_files(&app)?,
         path,
         normalize_title(&title),
         current_time_rfc3339(),
+        kind.unwrap_or_default(),
     )?;
     write_recent_files(&app, &recent_files)?;
     Ok(recent_files)

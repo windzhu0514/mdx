@@ -22,30 +22,7 @@ struct AgentFrontendRequest {
     dispatch_token: String,
     operation_generation: u64,
     #[serde(flatten)]
-    request: AgentFrontendRequestKind,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(
-    tag = "method",
-    content = "params",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-enum AgentFrontendRequestKind {
-    ListDocuments,
-    ReadDocument {
-        document_id: String,
-    },
-    ReplaceDocument {
-        document_id: String,
-        base_live_revision: String,
-        content: String,
-    },
-    SaveDocument {
-        document_id: String,
-        base_live_revision: String,
-    },
+    request: AgentRequestKind,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -582,10 +559,7 @@ impl AgentBridgeState {
                 "Local Agent access is disabled.",
             ));
         }
-        if matches!(
-            request.request,
-            AgentRequestKind::ReplaceDocument { .. } | AgentRequestKind::SaveDocument { .. }
-        ) {
+        if request.request.changes_editor_state() {
             let state = self.clone();
             let app = app.clone();
             let operations = self.inner.write_operations.clone();
@@ -876,45 +850,25 @@ fn frontend_request(
     dispatch_token: String,
     operation_generation: u64,
 ) -> Result<AgentFrontendRequest, AgentError> {
-    let request_id = request.request_id;
-    let request = match request.request {
-        AgentRequestKind::ListDocuments => AgentFrontendRequestKind::ListDocuments,
-        AgentRequestKind::ReadDocument { document_id } => {
-            AgentFrontendRequestKind::ReadDocument { document_id }
-        }
-        AgentRequestKind::ReplaceDocument {
-            document_id,
-            base_live_revision,
-            content,
-        } => AgentFrontendRequestKind::ReplaceDocument {
-            document_id,
-            base_live_revision,
-            content,
-        },
-        AgentRequestKind::SaveDocument {
-            document_id,
-            base_live_revision,
-        } => AgentFrontendRequestKind::SaveDocument {
-            document_id,
-            base_live_revision,
-        },
-        AgentRequestKind::Status | AgentRequestKind::Watch { .. } => {
-            return Err(AgentError::new(
-                BRIDGE_UNAVAILABLE,
-                "The Agent request does not require the Mora window.",
-            ));
-        }
-    };
+    if matches!(
+        request.request,
+        AgentRequestKind::Status | AgentRequestKind::Watch { .. }
+    ) {
+        return Err(AgentError::new(
+            BRIDGE_UNAVAILABLE,
+            "The Agent request does not require the Mora window.",
+        ));
+    }
     Ok(AgentFrontendRequest {
-        request_id,
+        request_id: request.request_id,
         dispatch_token,
         operation_generation,
-        request,
+        request: request.request,
     })
 }
 
 fn resolve_cli_path<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
-    let executable_name = format!("mora-agent{}", std::env::consts::EXE_SUFFIX);
+    let executable_name = format!("mora-cli{}", std::env::consts::EXE_SUFFIX);
     let mut candidates = Vec::<PathBuf>::new();
     if let Ok(current_exe) = std::env::current_exe() {
         if let Some(parent) = current_exe.parent() {
@@ -1000,6 +954,7 @@ mod tests {
             id: "document-1".to_string(),
             path: Some("C:\\Notes\\bridge.mdx".to_string()),
             title: "bridge.mdx".to_string(),
+            active: true,
             dirty: true,
             conflict: false,
             unavailable: false,

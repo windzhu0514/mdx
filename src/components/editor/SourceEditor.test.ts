@@ -3,7 +3,7 @@
 import { createApp, h, nextTick, ref, type Ref } from "vue";
 import { afterEach, describe, expect, it } from "vitest";
 import SourceEditor from "./SourceEditor.vue";
-import type { MoraEditorHandle } from "./editorTypes";
+import type { EditorCursorState, MoraEditorHandle } from "./editorTypes";
 
 type MountedEditor = {
     documentId: Ref<string>;
@@ -12,6 +12,7 @@ type MountedEditor = {
     markdown: Ref<string>;
     readonly: Ref<boolean>;
     updates: string[];
+    cursors: EditorCursorState[];
     unmount: () => void;
 };
 
@@ -22,6 +23,7 @@ function mountEditor(
 ): MountedEditor {
     const host = document.createElement("div");
     const updates: string[] = [];
+    const cursors: EditorCursorState[] = [];
     const handle = ref<MoraEditorHandle | null>(null);
     const value = ref(markdown);
     const readonlyValue = ref(readonly);
@@ -38,6 +40,9 @@ function mountEditor(
                         updates.push(updated);
                         value.value = updated;
                     },
+                    "onCursor-change": (cursor: EditorCursorState) => {
+                        cursors.push(cursor);
+                    },
                 });
         },
     });
@@ -52,6 +57,7 @@ function mountEditor(
         markdown: value,
         readonly: readonlyValue,
         updates,
+        cursors,
         unmount: () => {
             app.unmount();
             host.remove();
@@ -327,5 +333,95 @@ describe("过期搜索命中", () => {
         cleanup = editor.unmount;
         await editor.handle.value?.whenReady();
         expect(editor.handle.value?.findText("墨笺", 1)).toBe(false);
+    });
+});
+
+describe("光标与选区统计", () => {
+    it("准确上报初始行列、多行选区、尾随换行、Emoji 列数并在切换文档后恢复", async () => {
+        const editor = mountEditor("# 标题\n你好世界");
+        cleanup = editor.unmount;
+        await nextTick();
+
+        expect(editor.cursors[editor.cursors.length - 1]).toEqual({
+            line: 1,
+            column: 1,
+            selectedLines: 0,
+            selectedWords: 0,
+            selectedChars: 0,
+            allSelected: false,
+        });
+
+        editor.handle.value?.moveCursor("end");
+        await nextTick();
+        expect(editor.cursors[editor.cursors.length - 1]).toEqual({
+            line: 2,
+            column: 5,
+            selectedLines: 0,
+            selectedWords: 0,
+            selectedChars: 0,
+            allSelected: false,
+        });
+
+        expect(editor.handle.value?.findText("标题")).toBe(true);
+        await nextTick();
+        expect(editor.cursors[editor.cursors.length - 1]).toEqual({
+            line: 1,
+            column: 5,
+            selectedLines: 1,
+            selectedWords: 2,
+            selectedChars: 2,
+            allSelected: false,
+        });
+
+        editor.handle.value?.execute({ name: "selectAll" });
+        await nextTick();
+        expect(editor.cursors[editor.cursors.length - 1]).toEqual({
+            line: 2,
+            column: 5,
+            selectedLines: 2,
+            selectedWords: 7,
+            selectedChars: 9,
+            allSelected: true,
+        });
+
+        editor.documentId.value = "doc-trailing";
+        editor.markdown.value = "a\nb\n";
+        await nextTick();
+        editor.handle.value?.execute({ name: "selectAll" });
+        await nextTick();
+        expect(editor.cursors[editor.cursors.length - 1]).toEqual({
+            line: 3,
+            column: 1,
+            selectedLines: 2,
+            selectedWords: 2,
+            selectedChars: 4,
+            allSelected: true,
+        });
+
+        editor.documentId.value = "doc-emoji";
+        editor.markdown.value = "😀a";
+        await nextTick();
+        editor.handle.value?.moveCursor("end");
+        await nextTick();
+        expect(editor.cursors[editor.cursors.length - 1]).toEqual({
+            line: 1,
+            column: 3,
+            selectedLines: 0,
+            selectedWords: 0,
+            selectedChars: 0,
+            allSelected: false,
+        });
+
+        editor.documentId.value = "doc-a";
+        editor.markdown.value = "# 标题\n你好世界";
+        await nextTick();
+        expect(editor.cursors[editor.cursors.length - 1]).toEqual({
+            line: 2,
+            column: 5,
+            selectedLines: 2,
+            selectedWords: 7,
+            selectedChars: 9,
+            allSelected: true,
+        });
     });
 });

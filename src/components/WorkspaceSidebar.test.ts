@@ -115,6 +115,8 @@ function mountSidebar(overrides: Partial<SidebarProps> = {}) {
     };
     const app: App = createApp(WorkspaceSidebar, {
         ...props,
+        onManage: (path: string, root: string, directory: boolean) =>
+            record("manage", path, root, directory),
         onActivate: (value: string) => record("activate", value),
         onOpenPath: (value: string) => record("open-path", value),
         onOpenFolder: () => record("open-folder"),
@@ -237,20 +239,18 @@ describe("WorkspaceSidebar", () => {
         expect(sidebar.emitted("open-path")).toBeUndefined();
     });
 
-    it("shows the open-document empty state and keeps opening a folder available", () => {
+    it("places each open action under its own empty section heading", () => {
         const sidebar = mountSidebar();
-        expect(sidebar.host.querySelector("#open-documents-heading")?.textContent).toBe(
-            "文件",
-        );
-        expect(sidebar.host.textContent).not.toContain("尚未打开文件夹");
-
-        expect(sidebar.host.textContent).not.toContain("没有打开文件");
+        const sections = [...sidebar.host.querySelectorAll(".workspace-section")];
         expect(
-            sidebar.host.querySelector<HTMLButtonElement>('[aria-label="打开文件"]'),
-        ).not.toBeNull();
-        expect(
-            sidebar.host.querySelector<HTMLButtonElement>('[aria-label="打开文件夹"]'),
-        ).not.toBeNull();
+            sections.map((section) => [
+                section.querySelector("h2")?.textContent,
+                section.querySelector("button")?.getAttribute("aria-label"),
+            ]),
+        ).toEqual([
+            ["文件", "打开文件"],
+            ["文件夹", "打开文件夹"],
+        ]);
     });
 
     it("offers opening a folder when the workspace has no roots", () => {
@@ -604,7 +604,7 @@ describe("WorkspaceSidebar", () => {
         expect(collapsedRoot.emitted("toggle-expanded")).toBeUndefined();
     });
 
-    it("renders folder refresh and close actions inside the root tree item without toggling it", async () => {
+    it("keeps folder actions after the folder name without toggling it", async () => {
         const root = "C:\\Root";
         const sidebar = mountSidebar({
             folders: [folder(root)],
@@ -612,6 +612,9 @@ describe("WorkspaceSidebar", () => {
         const tree = sidebar.host.querySelector<HTMLElement>("[role=tree]");
         const rootRow = treeItem(sidebar, "folder:c:\\root");
         const actions = rootRow.querySelector<HTMLElement>(".workspace-row-actions");
+        const manage = actions?.querySelector<HTMLButtonElement>(
+            '[aria-label="管理 Root"]',
+        );
         const refresh = actions?.querySelector<HTMLButtonElement>(
             '[aria-label="刷新 Root"]',
         );
@@ -622,8 +625,16 @@ describe("WorkspaceSidebar", () => {
         expect(tree?.contains(rootRow)).toBe(true);
         expect(sidebar.host.querySelector(".workspace-action-toolbar")).toBeNull();
         expect(actions?.parentElement).toBe(rootRow);
+        expect(
+            rootRow.firstElementChild?.querySelector(".workspace-name")?.textContent,
+        ).toBe("Root");
+        if (!manage) throw new Error("未找到文件夹管理操作");
         if (!refresh) throw new Error("未找到文件夹刷新操作");
         if (!close) throw new Error("未找到文件夹关闭操作");
+
+        manage.click();
+        expect(sidebar.emitted("manage")).toEqual([[root, root, true]]);
+        expect(sidebar.emitted("toggle-expanded")).toBeUndefined();
 
         refresh.click();
         await nextTick();

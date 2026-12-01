@@ -19,6 +19,10 @@ export function countNonWhitespaceCharacters(value: string) {
     return count;
 }
 
+export function countCharacters(value: string) {
+    return [...value.replace(/\r\n/gu, "\n")].length;
+}
+
 export function normalizeMarkdownHeadingText(value: string): string {
     return value
         .trim()

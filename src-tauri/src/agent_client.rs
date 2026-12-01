@@ -153,10 +153,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let request_id = Uuid::new_v4().to_string();
-    let outcome_unknown_on_response_timeout = matches!(
-        &request,
-        AgentRequestKind::ReplaceDocument { .. } | AgentRequestKind::SaveDocument { .. }
-    );
+    let outcome_unknown_on_response_timeout = request.changes_editor_state();
     let request = AgentRequest {
         protocol_version: PROTOCOL_VERSION,
         request_id: request_id.clone(),

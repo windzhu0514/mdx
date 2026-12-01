@@ -2,6 +2,7 @@
 
 import { createApp, nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { version as appPackageVersion } from "../package.json";
 import type { WorkspaceIndexRefresh, WorkspaceRefreshResult } from "./types/workspace";
 
 const mocks = vi.hoisted(() => ({
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
     getMoraEditorAiProvider: undefined as (() => unknown) | undefined,
     getMoraEditorMarkdown: undefined as (() => string) | undefined,
     moraEditorMounted: vi.fn(),
+    focusEditor: vi.fn(),
     mermaidPng: vi.fn(async () => "cG5nLWRhdGE="),
     cancelAi: vi.fn(),
     releaseDocument: vi.fn(),
@@ -49,6 +51,7 @@ const mocks = vi.hoisted(() => ({
         title: string;
         lastOpenedAt: string;
         available: boolean;
+        kind?: "file" | "folder";
     }>,
     openMdxFailures: new Set<string>(),
     saveFailures: new Set<string>(),
@@ -162,13 +165,18 @@ const mocks = vi.hoisted(() => ({
         }
         if (command === "get_recent_files") return [...mocks.recentFiles];
         if (command === "push_recent_file") {
-            const { path, title } = args as { path: string; title: string };
+            const { path, title, kind } = args as {
+                path: string;
+                title: string;
+                kind?: "file" | "folder";
+            };
             mocks.recentFiles = [
                 {
                     path,
                     title,
                     lastOpenedAt: "2026-08-02T08:00:00Z",
                     available: true,
+                    kind,
                 },
                 ...mocks.recentFiles.filter(
                     (entry) =>
@@ -584,7 +592,7 @@ vi.mock("./components/editor/MoraEditor.vue", async () => {
                     cancelAi: mocks.cancelAi,
                     captureMermaidSources: vi.fn(async () => []),
                     execute: vi.fn(),
-                    focus: vi.fn(),
+                    focus: mocks.focusEditor,
                     getMermaidDiagrams: vi.fn(async () => []),
                     getSelectedText: vi.fn(() => ""),
                     moveCursor: vi.fn(),
@@ -983,6 +991,104 @@ afterEach(() => {
     vi.clearAllMocks();
 });
 
+describe("笔记模板新建", () => {
+    it("取消模板不创建文档，确认后新建并保留当前未保存正文", async () => {
+        const host = await mountApp();
+        findButton(host, "新建 MDX")!.click();
+        await nextTick();
+        mocks.editorUpdate!("# 原有未保存正文");
+        await nextTick();
+        const originalName = host
+            .querySelector(".menu-document-name")!
+            .textContent!.trim();
+        findButton(host, "从模板新建")!.click();
+        await nextTick();
+        expect(
+            host.querySelector('[aria-labelledby="note-templates-title"]'),
+        ).not.toBeNull();
+        expect(host.querySelector(".note-template-preview")!.textContent).toContain(
+            "## 会议目标",
+        );
+        host.querySelector<HTMLButtonElement>('[aria-label="关闭模板"]')!.click();
+        await nextTick();
+        expect(mocks.getMoraEditorMarkdown!()).toBe("# 原有未保存正文");
+        findButton(host, "从模板新建")!.click();
+        await nextTick();
+        const format = host.querySelector<HTMLSelectElement>('[aria-label="文件格式"]')!;
+        format.value = "markdown";
+        format.dispatchEvent(new Event("change"));
+        await nextTick();
+        findButton(host, "创建笔记")!.click();
+        await nextTick();
+        expect(mocks.getMoraEditorMarkdown!()).toContain("## 会议目标");
+        expect(host.querySelector('[aria-labelledby="note-templates-title"]')).toBeNull();
+        expect(mocks.saveDialog).not.toHaveBeenCalled();
+        openDocumentRow(host, originalName)!.click();
+        await nextTick();
+        expect(mocks.getMoraEditorMarkdown!()).toBe("# 原有未保存正文");
+    });
+});
+
+describe("正文排版与清理", () => {
+    it.each(["所见即所得", "仅源码", "垂直双栏"])(
+        "%s 下排版当前正文并保存规范相对路径，不改写资源引用",
+        async (view) => {
+            const path = "C:\\notes\\typography.md";
+            const source = "# 学习API\n\n![中文API](https://example.com/中文API.png)\n";
+            const host = await mountMarkdownImport(path, source);
+            findButton(host, view)!.click();
+            await nextTick();
+            const format = findButton(host, "中文排版（全文）");
+            expect(format).toBeDefined();
+            format!.click();
+            await vi.waitFor(() =>
+                expect(mocks.getMoraEditorMarkdown?.()).toBe(
+                    "# 学习 API\n\n![中文API](https://example.com/中文API.png)\n",
+                ),
+            );
+            findButton(host, "保存")!.click();
+            await vi.waitFor(() =>
+                expect(mocks.invoke).toHaveBeenCalledWith(
+                    "save_markdown",
+                    expect.objectContaining({
+                        request: expect.objectContaining({
+                            content:
+                                "# 学习 API\n\n![中文API](https://example.com/中文API.png)\n",
+                        }),
+                    }),
+                ),
+            );
+        },
+    );
+
+    it("清理行尾与空白行，保留硬换行和代码内容", async () => {
+        const host = await mountMarkdownImport(
+            "C:\\notes\\cleanup.md",
+            "正文 \n硬换行  \n\n\n\n```\na   \n```\n",
+        );
+        expect(findButton(host, "清理行尾空白（全文）")).toBeDefined();
+        findButton(host, "清理行尾空白（全文）")!.click();
+        await nextTick();
+        findButton(host, "合并多余空白行（全文）")!.click();
+        await vi.waitFor(() =>
+            expect(mocks.getMoraEditorMarkdown?.()).toBe(
+                "正文\n硬换行  \n\n```\na   \n```\n",
+            ),
+        );
+    });
+
+    it("无文档时禁用排版命令，重复排版不把干净文档标为修改", async () => {
+        const host = await mountApp();
+        expect(findButton(host, "中文排版（全文）")?.disabled).toBe(true);
+        findButton(host, "新建 MDX")!.click();
+        await nextTick();
+        findButton(host, "中文排版（全文）")!.click();
+        await nextTick();
+        await vi.waitFor(() => expect(host.textContent).toContain("无需更改"));
+        expect(host.querySelector(".workspace-status")?.textContent).not.toBe("未保存");
+    });
+});
+
 describe("App 自动保存原文件", () => {
     for (const changedOnDisk of [false, true]) {
         it(
@@ -1042,7 +1148,7 @@ describe("App Web 预览启动", () => {
         vi.useFakeTimers();
         try {
             const host = await mountApp();
-            findButton(host, "新建文档")!.click();
+            findButton(host, "新建 MDX")!.click();
             await nextTick();
             expect(host.querySelector(".status-bar")?.textContent).toContain(
                 "已新建文档",
@@ -1073,7 +1179,7 @@ describe("App Web 预览启动", () => {
         mocks.isTauri.mockReturnValue(true);
         const host = await mountApp();
         await vi.waitFor(() => expect(mocks.closeHandler).toBeDefined());
-        findButton(host, "新建文档")!.click();
+        findButton(host, "新建 MDX")!.click();
         await nextTick();
         const destination = deferred<string | null>();
         mocks.saveDialog.mockReturnValue(destination.promise);
@@ -1176,14 +1282,87 @@ describe("App Web 预览启动", () => {
         const host = await mountApp();
 
         expect(topLevelMenuLabels(host, "关于")).toEqual(["检查更新"]);
+        expect(
+            findButton(host, "检查更新")
+                ?.querySelector(".about-version")
+                ?.textContent?.trim(),
+        ).toBe(`v${appPackageVersion}`);
         expect(host.querySelector(".about-card")?.textContent).toContain(
             "所思所想，落笔成笺。",
         );
         expect(host.querySelector(".about-card")?.textContent).toContain(
-            "本地优先的 Markdown 笔记编辑器，像 Word 一样单文件分享，像 Markdown 一样简洁书写。",
+            "像 Markdown 一样简洁书写，像 Word 一样方便分享。",
         );
         expect(findButton(host, "检查更新")?.disabled).toBe(true);
         expect(mocks.updaterCheck).not.toHaveBeenCalled();
+    });
+
+    it("鼠标悬停可展开并切换顶部菜单，移出延时收起且点击固定不闪关", async () => {
+        vi.useFakeTimers();
+        try {
+            const host = await mountApp();
+            const menuNamed = (label: string) =>
+                Array.from(
+                    host.querySelectorAll<HTMLDetailsElement>(".menu-bar > .menu-group"),
+                ).find((group) => group.querySelector("summary")?.textContent === label)!;
+            const dispatchPointer = (
+                target: Element,
+                type: "pointerenter" | "pointerleave",
+                pointerType: "mouse" | "touch" = "mouse",
+            ) => {
+                target.dispatchEvent(
+                    Object.assign(new MouseEvent(type, { bubbles: false }), {
+                        pointerType,
+                    }),
+                );
+            };
+
+            const fileMenu = menuNamed("文件");
+            const aboutMenuGroup = menuNamed("关于");
+
+            dispatchPointer(fileMenu, "pointerenter", "touch");
+            expect(fileMenu.open).toBe(false);
+
+            dispatchPointer(fileMenu, "pointerenter", "mouse");
+            expect(fileMenu.open).toBe(true);
+
+            dispatchPointer(fileMenu, "pointerleave", "mouse");
+            dispatchPointer(aboutMenuGroup, "pointerenter", "mouse");
+            expect(fileMenu.open).toBe(false);
+            expect(aboutMenuGroup.open).toBe(true);
+
+            dispatchPointer(aboutMenuGroup, "pointerleave", "mouse");
+            vi.advanceTimersByTime(119);
+            expect(aboutMenuGroup.open).toBe(true);
+            vi.advanceTimersByTime(1);
+            expect(aboutMenuGroup.open).toBe(false);
+
+            dispatchPointer(fileMenu, "pointerenter", "mouse");
+            expect(fileMenu.open).toBe(true);
+            fileMenu.querySelector("summary")!.dispatchEvent(
+                new MouseEvent("click", {
+                    bubbles: true,
+                    cancelable: true,
+                    detail: 1,
+                }),
+            );
+            expect(fileMenu.open).toBe(true);
+
+            dispatchPointer(fileMenu, "pointerleave", "mouse");
+            vi.advanceTimersByTime(200);
+            expect(fileMenu.open).toBe(true);
+
+            fileMenu.querySelector("summary")!.dispatchEvent(
+                new MouseEvent("click", {
+                    bubbles: true,
+                    cancelable: true,
+                    detail: 1,
+                }),
+            );
+            expect(fileMenu.open).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("runs a manual desktop check and reports the current version", async () => {
@@ -1263,7 +1442,7 @@ describe("App Web 预览启动", () => {
 
     it("opens current-document attachment management from the insert menu", async () => {
         const host = await mountApp();
-        findButton(host, "新建文档")?.click();
+        findButton(host, "新建 MDX")?.click();
         await vi.waitFor(() =>
             expect(findButton(host, "附件管理")?.disabled).toBe(false),
         );
@@ -1308,7 +1487,7 @@ describe("App Web 预览启动", () => {
         await nextTick();
         expect(host.querySelector(".workspace-sidebar")).toBeNull();
 
-        findButton(host, "新建文档")?.click();
+        findButton(host, "新建 MDX")?.click();
         await nextTick();
         mocks.editorUpdate?.("# 标题");
         await nextTick();
@@ -1348,7 +1527,7 @@ describe("App Web 预览启动", () => {
     it("按 Markdown、Word、PDF、打印顺序提供导出，并在取消时不调用 Tauri", async () => {
         const host = await mountApp();
         expect(host.querySelector(".window-controls")).toBeNull();
-        findButton(host, "新建文档")?.click();
+        findButton(host, "新建 MDX")?.click();
         await nextTick();
 
         const fileMenu = host.querySelector(".menu-bar .menu-group .menu-popup");
@@ -1438,7 +1617,7 @@ describe("App Web 预览启动", () => {
         mocks.isTauri.mockReturnValue(true);
         mocks.saveDialog.mockResolvedValue("C:\\notes\\流程图.png");
         const host = await mountApp();
-        findButton(host, "新建文档")?.click();
+        findButton(host, "新建 MDX")?.click();
         await vi.waitFor(() => expect(mocks.openMermaid).toBeTypeOf("function"));
 
         mocks.openMermaid?.({
@@ -1588,7 +1767,7 @@ describe("App Web 预览启动", () => {
 
     it("restores palette focus when unsaved history exits without opening a modal", async () => {
         const host = await mountApp();
-        findButton(host, "新建文档")?.click();
+        findButton(host, "新建 MDX")?.click();
         await vi.waitFor(() => expect(host.textContent).toContain("未命名文档 1"));
         const trigger = findButton(host, "偏好设置");
         if (!trigger) throw new Error("未找到命令面板启动焦点");
@@ -1624,7 +1803,10 @@ describe("App Web 预览启动", () => {
         });
     });
 
-    it("以空欢迎页启动，并只在请求后创建未命名文档", async () => {
+    it.each([
+        ["新建 Markdown", "Markdown"],
+        ["新建 MDX", "MDX"],
+    ])("通过欢迎页%s，创建 %s 文档并聚焦编辑区", async (label, format) => {
         const host = document.createElement("div");
         document.body.append(host);
         const app = createApp(App);
@@ -1633,16 +1815,23 @@ describe("App Web 预览启动", () => {
 
         await nextTick();
 
-        expect(host.textContent).toContain("新建文档");
+        const welcome = host.querySelector(".workspace-welcome");
+        expect(welcome).not.toBeNull();
         expect(host.querySelector(".mora-editor-stub")).toBeNull();
         expect(host.textContent).not.toContain("未命名文档 1");
 
-        Array.from(host.querySelectorAll("button"))
-            .find((button) => button.textContent?.trim() === "新建文档")
-            ?.click();
+        const button = Array.from(welcome!.querySelectorAll("button")).find(
+            (candidate) => candidate.querySelector("strong")?.textContent === label,
+        );
+        expect(button).toBeDefined();
+        button!.click();
         await vi.waitFor(() => {
             expect(host.textContent).toContain("未命名文档 1");
             expect(host.querySelector(".mora-editor-stub")).not.toBeNull();
+            expect(host.querySelector(".menu-document-format")?.textContent?.trim()).toBe(
+                format,
+            );
+            expect(mocks.focusEditor).toHaveBeenCalledOnce();
         });
 
         expect(mocks.getCurrentWindow).not.toHaveBeenCalled();
@@ -1657,7 +1846,7 @@ describe("App Web 预览启动", () => {
         app.mount(host);
         cleanup = () => app.unmount();
 
-        findButton(host, "新建文档")?.click();
+        findButton(host, "新建 MDX")?.click();
         await vi.waitFor(() => {
             expect(host.querySelector(".mora-editor-stub")).not.toBeNull();
         });
@@ -1675,9 +1864,7 @@ describe("App Web 预览启动", () => {
         app.mount(host);
         cleanup = () => app.unmount();
 
-        Array.from(host.querySelectorAll("button"))
-            .find((button) => button.textContent?.trim() === "新建文档")
-            ?.click();
+        findButton(host, "新建 MDX")!.click();
         await vi.waitFor(() => {
             expect(mocks.moraEditorMounted).toHaveBeenCalledTimes(1);
         });
@@ -1711,9 +1898,7 @@ describe("App Web 预览启动", () => {
         app.mount(host);
         cleanup = () => app.unmount();
 
-        Array.from(host.querySelectorAll("button"))
-            .find((button) => button.textContent?.trim() === "新建文档")
-            ?.click();
+        findButton(host, "新建 MDX")!.click();
         await vi.waitFor(() => {
             expect(mocks.moraEditorMounted).toHaveBeenCalledTimes(1);
         });
@@ -1729,9 +1914,7 @@ describe("App Web 预览启动", () => {
         app.mount(host);
         cleanup = () => app.unmount();
 
-        Array.from(host.querySelectorAll("button"))
-            .find((button) => button.textContent?.trim() === "新建文档")
-            ?.click();
+        findButton(host, "新建 MDX")!.click();
         await vi.waitFor(() => {
             expect(mocks.moraEditorMounted).toHaveBeenCalledTimes(1);
         });
@@ -1765,7 +1948,7 @@ describe("App Web 预览启动", () => {
 
     it("在设置工作区与编辑器之间切换时保留同一个编辑器实例", async () => {
         const host = await mountApp();
-        findButton(host, "新建文档")?.click();
+        findButton(host, "新建 MDX")?.click();
         await vi.waitFor(() => {
             expect(mocks.moraEditorMounted).toHaveBeenCalledTimes(1);
         });
@@ -2822,6 +3005,67 @@ describe("App 多文档工作区", () => {
         );
     });
 
+    it("欢迎页混排前五条可用的文档和文件夹，并分别打开", async () => {
+        mocks.isTauri.mockReturnValue(true);
+        mocks.recentFiles = recentEntries(8);
+        const folder = "C:\\notes\\workspace";
+        mocks.recentFiles[1] = {
+            ...mocks.recentFiles[1],
+            path: folder,
+            title: "workspace",
+            kind: "folder",
+        };
+        const host = await mountApp();
+        const section = () => host.querySelector(".workspace-welcome-recent");
+        await vi.waitFor(() => expect(section()).not.toBeNull());
+        const entries = Array.from(
+            section()!.querySelectorAll<HTMLButtonElement>("li button"),
+        );
+        expect(entries.map((button) => button.textContent?.trim())).toEqual([
+            "最近笔记 1",
+            "workspace",
+            "最近笔记 4",
+            "最近笔记 5",
+            "最近笔记 6",
+        ]);
+        entries[1].click();
+        await vi.waitFor(() =>
+            expect(mocks.invoke).toHaveBeenCalledWith("push_recent_file", {
+                path: folder,
+                title: "workspace",
+                kind: "folder",
+            }),
+        );
+        expect(mocks.invoke).toHaveBeenCalledWith("refresh_workspace_folder", {
+            path: folder,
+        });
+        expect(mocks.invoke).not.toHaveBeenCalledWith("open_markdown", { path: folder });
+        await nextTick();
+        section()!.querySelectorAll<HTMLButtonElement>("li button")[1].click();
+        await vi.waitFor(() =>
+            expect(mocks.invoke).toHaveBeenCalledWith("open_mdx", {
+                path: "C:\\notes\\recent-1.mdx",
+            }),
+        );
+    });
+
+    it("手动打开文件夹后把它加入欢迎页的最近打开", async () => {
+        mocks.isTauri.mockReturnValue(true);
+        const folder = "C:\\notes\\workspace";
+        mocks.openDialog.mockResolvedValueOnce(folder);
+        const host = await mountApp();
+        host.querySelector<HTMLButtonElement>(
+            ".workspace-sidebar [aria-label='打开文件夹']",
+        )!.click();
+        await vi.waitFor(() =>
+            expect(
+                host
+                    .querySelector(".workspace-welcome-recent li button")
+                    ?.textContent?.trim(),
+            ).toBe("workspace"),
+        );
+    });
+
     it("最近打开菜单只显示十条并通过查看全部打开完整历史", async () => {
         mocks.isTauri.mockReturnValue(true);
         mocks.recentFiles = recentEntries(12);
@@ -2899,12 +3143,14 @@ describe("App 多文档工作区", () => {
         });
     });
 
-    it("普通保存进行中拒绝重复保存和 Ctrl+W，并在完成后保留已保存文档", async () => {
+    it("Ctrl+S 保持正文清晰，保存期间拒绝重复保存和关闭文档", async () => {
         const pendingSave = deferred<unknown>();
         mocks.nextSave = pendingSave.promise;
         const { host, path } = await mountDirtyMdxInFolder();
 
-        findButton(host, "保存")?.click();
+        window.dispatchEvent(
+            new KeyboardEvent("keydown", { bubbles: true, ctrlKey: true, key: "s" }),
+        );
         await vi.waitFor(() =>
             expect(
                 mocks.invoke.mock.calls.filter(([command]) => command === "save_mdx"),
@@ -2919,6 +3165,9 @@ describe("App 多文档工作区", () => {
 
         await vi.waitFor(() => {
             expect(host.querySelector(".status-bar")?.textContent).toContain("正在保存");
+            expect(
+                host.querySelector('.note-panel--saving[aria-busy="true"]'),
+            ).not.toBeNull();
             expect(document.activeElement).toBe(openDocumentRow(host, "a"));
         });
         expect(
@@ -2936,6 +3185,7 @@ describe("App 多文档工作区", () => {
             meta: null,
         });
         await vi.waitFor(() => expect(host.textContent).toContain("保存成功"));
+        expect(host.querySelector(".note-panel--saving")).toBeNull();
         expect(openDocumentRow(host, "a")).not.toBeUndefined();
         expect(openDocumentRow(host, "a")?.textContent).not.toContain("未保存");
     });
@@ -3306,7 +3556,7 @@ describe("App 多文档工作区", () => {
         );
         expect(mocks.saveDialog).toHaveBeenCalledWith({
             defaultPath: "C:\\notes\\source.mdx",
-            filters: [{ name: "墨笺 笔记", extensions: ["mdx"] }],
+            filters: [{ name: "墨笺 文档", extensions: ["mdx"] }],
         });
         expect(mocks.invoke).toHaveBeenCalledWith("prepare_markdown_resources", {
             sourcePath,
@@ -3790,7 +4040,7 @@ describe("App 桌面关闭", () => {
 
         await vi.waitFor(() => {
             expect(mocks.closeHandler).toBeTypeOf("function");
-            expect(host.textContent).toContain("新建文档");
+            expect(host.textContent).toContain("新建 MDX");
         });
 
         expect(host.querySelector(".mora-editor-stub")).toBeNull();
@@ -3905,10 +4155,7 @@ describe("界面语言切换", () => {
             expect(document.documentElement.lang).toBe("en");
             expect(document.title).toBe("Mora");
             expect(host.querySelector("summary")?.textContent).toBe("File");
-            const create = Array.from(host.querySelectorAll("button")).find(
-                (b) => b.textContent?.trim() === "New document",
-            );
-            create!.click();
+            findButton(host, "New MDX")!.click();
             await nextTick();
             mocks.editorUpdate?.("# 原有中文正文\nDo not translate this.");
             await nextTick();

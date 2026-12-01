@@ -66,10 +66,10 @@ npm run tauri -- build
 
 ```text
 src-tauri/target/release/mora.exe
-src-tauri/target/release/mora-agent.exe
+src-tauri/target/release/mora-cli.exe
 ```
 
-macOS/Linux 原生构建的控制台程序名为 `mora-agent`。`mora-agent --help` 必须成功，且不得生成 `mora-mcp`。正式构建后还必须检查每一个安装包：安装内容同时包含 Mora GUI 与同版本 `mora-agent`，设置页能显示安装后 Agent 的绝对路径，复制出的 MCP 配置使用该路径和参数 `mcp`。
+macOS/Linux 原生构建的控制台程序名为 `mora-cli`。`mora-cli --help` 必须成功，且不得生成 `mora-mcp`。正式构建后还必须检查每一个安装包：安装内容同时包含 Mora GUI 与同版本 `mora-cli`，设置页能显示安装后 Agent 的绝对路径，复制出的 MCP 配置使用该路径和参数 `mcp`。
 
 Windows 主机只能真实验证 Windows 构建。macOS 与 Linux 的权威编译和打包结果来自 GitHub-hosted 对应 Runner，不能用 Windows 本地检查代替。
 
@@ -85,12 +85,12 @@ verify → 四个平台并行构建 → Actions Artifact 汇总 → 资产校验
 
 平台构建矩阵为：
 
-| 平台    | 架构          | 安装包                      | 安装内容要求          |
-| ------- | ------------- | --------------------------- | --------------------- |
-| Windows | x64           | 简体中文 NSIS、简体中文 MSI | `Mora` + `mora-agent` |
-| macOS   | Apple Silicon | DMG                         | `Mora` + `mora-agent` |
-| macOS   | Intel         | DMG                         | `Mora` + `mora-agent` |
-| Linux   | x64           | AppImage、Deb               | `Mora` + `mora-agent` |
+| 平台    | 架构          | 安装包                      | 安装内容要求        |
+| ------- | ------------- | --------------------------- | ------------------- |
+| Windows | x64           | 简体中文 NSIS、简体中文 MSI | `Mora` + `mora-cli` |
+| macOS   | Apple Silicon | DMG                         | `Mora` + `mora-cli` |
+| macOS   | Intel         | DMG                         | `Mora` + `mora-cli` |
+| Linux   | x64           | AppImage、Deb               | `Mora` + `mora-cli` |
 
 四个平台只生成签名 bundle 并上传各自的 Actions Artifact，不直接创建或修改 Release。macOS 的 updater 归档在上传前按版本和架构标准化名称，避免两个架构的 `Mora.app.tar.gz` 同名冲突。
 
@@ -137,7 +137,7 @@ git push origin app-v0.1.3
 - Windows：一个简体中文 `.msi` 和一个 NSIS setup `.exe`。
 - macOS：aarch64 与 x86_64 两个 `.dmg`。
 - Linux：一个 `.AppImage` 和一个 `.deb`。
-- 上述每一个安装包都包含唯一的 `mora-agent` sidecar；不存在 `mora-mcp`，且 sidecar 与目标架构一致。
+- 上述每一个安装包都包含唯一的 `mora-cli` sidecar；不存在 `mora-mcp`，且 sidecar 与目标架构一致。
 - updater 更新归档及对应 `.sig` 文件存在。
 - `latest.json` 同时包含 Windows、macOS 和 Linux 平台条目，版本、下载 URL 和签名字段正确。
 - Release 标题、说明和目标提交正确。

@@ -2,6 +2,7 @@
 
 import { createApp, h, nextTick, reactive, type App } from "vue";
 import { afterEach, expect, it, vi } from "vitest";
+import { locale } from "../i18n";
 
 import StatusBar from "./StatusBar.vue";
 
@@ -39,7 +40,9 @@ it("places workspace and outline controls at opposite status-bar edges", () => {
     (footer?.firstElementChild as HTMLButtonElement | null)?.click();
     expect(events).toEqual(["workspace"]);
     expect(footer?.getAttribute("aria-live")).toBeNull();
-    expect(host.querySelector(".status-right")?.textContent?.trim()).toBe("10 字");
+    expect(host.querySelector(".status-right")?.textContent?.trim()).toBe(
+        "10 字 10 字符",
+    );
 });
 
 it("keeps an error visible, opens full details, and lets the user dismiss it", async () => {
@@ -86,4 +89,110 @@ it("keeps an error visible, opens full details, and lets the user dismiss it", a
         "磁盘空间不足",
     );
     expect(host.querySelector(".path")).toBeNull();
+});
+
+it("displays cursor position and word/character counts without a separator dot", async () => {
+    const previousLocale = locale.value;
+    locale.value = "zh-CN";
+    const state = reactive({
+        cursor: {
+            line: 4,
+            column: 60,
+            selectedLines: 0,
+            selectedWords: 0,
+            selectedChars: 0,
+            allSelected: false,
+        },
+    });
+    const host = document.createElement("div");
+    document.body.append(host);
+    app = createApp({
+        render: () =>
+            h(StatusBar, {
+                errorMessage: "",
+                statusMessage: "",
+                cursor: state.cursor,
+                wordCount: 138,
+                charCount: 150,
+                workspaceVisible: true,
+                outlineVisible: false,
+                outlineAvailable: false,
+            }),
+    });
+    try {
+        app.mount(host);
+
+        const cells = Array.from(host.querySelectorAll(".status-right .status-cell"));
+        expect(cells.map((cell) => cell.textContent?.trim())).toEqual([
+            "4行60列",
+            "138 字 150 字符",
+        ]);
+        expect(cells[0]?.getAttribute("title")).toBe("第 4 行，第 60 列");
+        expect(cells[1]?.getAttribute("title")).toBe("全文 138 字 150 字符");
+
+        state.cursor = {
+            line: 2,
+            column: 15,
+            selectedLines: 2,
+            selectedWords: 20,
+            selectedChars: 24,
+            allSelected: false,
+        };
+        await nextTick();
+        expect(cells.map((cell) => cell.textContent?.trim())).toEqual([
+            "2行15列（已选 2 行）",
+            "20 字 24 字符",
+        ]);
+        expect(cells[0]?.getAttribute("title")).toBe("第 2 行，第 15 列，已选 2 行");
+        expect(cells[1]?.getAttribute("title")).toBe(
+            "已选 20 字 24 字符 / 全文 138 字 150 字符",
+        );
+
+        state.cursor = {
+            line: 5,
+            column: 1,
+            selectedLines: 5,
+            selectedWords: 136,
+            selectedChars: 150,
+            allSelected: true,
+        };
+        await nextTick();
+        expect(cells.map((cell) => cell.textContent?.trim())).toEqual([
+            "5行1列（共 5 行）",
+            "138 字 150 字符",
+        ]);
+        expect(cells[0]?.getAttribute("title")).toBe("第 5 行，第 1 列，共 5 行");
+        expect(cells[1]?.getAttribute("title")).toBe("全文 138 字 150 字符");
+
+        locale.value = "en";
+        state.cursor = {
+            line: 1,
+            column: 2,
+            selectedLines: 1,
+            selectedWords: 1,
+            selectedChars: 1,
+            allSelected: false,
+        };
+        await nextTick();
+        expect(cells.map((cell) => cell.textContent?.trim())).toEqual([
+            "Ln 1, Col 2 (1 line selected)",
+            "1 word, 1 char",
+        ]);
+
+        state.cursor = {
+            line: 5,
+            column: 1,
+            selectedLines: 5,
+            selectedWords: 136,
+            selectedChars: 150,
+            allSelected: true,
+        };
+        await nextTick();
+        expect(cells.map((cell) => cell.textContent?.trim())).toEqual([
+            "Ln 5, Col 1 (5 lines total)",
+            "138 words, 150 chars",
+        ]);
+    } finally {
+        locale.value = previousLocale;
+    }
 });

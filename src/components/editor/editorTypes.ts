@@ -2,6 +2,15 @@ import type { MermaidDiagramSnapshot } from "./mermaidPreview";
 
 export type EditorMode = "wysiwyg" | "source";
 
+export type EditorCursorState = {
+    line: number;
+    column: number;
+    selectedLines: number;
+    selectedWords: number;
+    selectedChars: number;
+    allSelected: boolean;
+};
+
 export type EditorCommand =
     | { name: "undo" | "redo" | "selectAll" }
     | { name: "heading"; level: 0 | 1 | 2 | 3 | 4 | 5 | 6 }

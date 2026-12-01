@@ -6,10 +6,12 @@
             :document-id="documentId"
             :model-value="richMarkdown"
             :readonly="readonly || mode !== 'wysiwyg'"
+            :show-top-bar="showTopBar"
             :upload-image="uploadImage"
             :ai-provider="readonly ? undefined : aiProvider"
             @update:model-value="updateRichMarkdown"
             @ai-error="emit('ai-error', $event)"
+            @cursor-change="handleMilkdownCursorChange"
             @open-mermaid="emit('open-mermaid', $event)"
         />
         <div
@@ -23,6 +25,7 @@
                 :model-value="modelValue"
                 :readonly="readonly"
                 @update:model-value="emit('update:modelValue', $event)"
+                @cursor-change="handleSourceCursorChange"
             />
             <MilkdownEditor
                 v-if="mode === 'source' && sourcePreview"
@@ -43,6 +46,7 @@ import { textMatches } from "../../utils/reviewText";
 import { splitMarkdownPrefix } from "../../utils/markdownFrontMatter";
 import type {
     EditorCommand,
+    EditorCursorState,
     EditorMode,
     ImageUploadHandler,
     MoraEditorHandle,
@@ -57,6 +61,7 @@ const props = defineProps<{
     displayValue?: string;
     mode: EditorMode;
     sourcePreview: boolean;
+    showTopBar?: boolean;
     readonly?: boolean;
     uploadImage?: ImageUploadHandler;
     aiProvider?: AIProvider;
@@ -64,6 +69,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
     "update:modelValue": [markdown: string];
+    "cursor-change": [cursor: EditorCursorState];
     "ai-error": [message: string];
     "open-mermaid": [request: MermaidViewerRequest];
 }>();
@@ -91,6 +97,18 @@ function updateRichMarkdown(markdown: string): void {
 const milkdownEditor = ref<MoraEditorHandle | null>(null);
 const sourceEditor = ref<MoraEditorHandle | null>(null);
 const previewEditor = ref<MoraEditorHandle | null>(null);
+let milkdownCursor: EditorCursorState | null = null;
+let sourceCursor: EditorCursorState | null = null;
+
+function handleMilkdownCursorChange(cursor: EditorCursorState): void {
+    milkdownCursor = cursor;
+    if (props.mode === "wysiwyg") emit("cursor-change", cursor);
+}
+
+function handleSourceCursorChange(cursor: EditorCursorState): void {
+    sourceCursor = cursor;
+    if (props.mode === "source") emit("cursor-change", cursor);
+}
 
 function editableEditor(): MoraEditorHandle | null {
     return props.mode === "wysiwyg" ? milkdownEditor.value : sourceEditor.value;
@@ -177,7 +195,11 @@ function releaseDocument(documentId: string): void {
 
 watch(
     () => props.mode,
-    () => cancelAi(),
+    (mode) => {
+        cancelAi();
+        const current = mode === "wysiwyg" ? milkdownCursor : sourceCursor;
+        if (current) emit("cursor-change", current);
+    },
 );
 
 defineExpose<MoraEditorHandle>({

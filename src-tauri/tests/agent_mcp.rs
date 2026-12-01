@@ -2,8 +2,10 @@
 
 use mdxnote_lib::agent_ipc::{AgentServer, EndpointRegistry};
 use mdxnote_lib::agent_protocol::{
-    AgentDocumentSnapshot, AgentDocumentSummary, AgentError, AgentRequest, AgentRequestKind,
-    AgentResult, BRIDGE_UNAVAILABLE, REVISION_CONFLICT, TIMEOUT,
+    AgentDocumentExcerpt, AgentDocumentSnapshot, AgentDocumentSummary, AgentEditProposal,
+    AgentError, AgentExcerpt, AgentFolder, AgentHeading, AgentProposalStatus, AgentReadView,
+    AgentRequest, AgentRequestKind, AgentResult, AgentSectionEdit, AgentWorkspace,
+    BRIDGE_UNAVAILABLE, REVISION_CONFLICT, TIMEOUT,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -50,7 +52,7 @@ impl IpcFixture {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_mora-agent"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mora-cli"));
         command.arg("mcp");
         #[cfg(windows)]
         command.env("LOCALAPPDATA", self.temp.path());
@@ -158,7 +160,7 @@ impl Drop for McpProcess {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn discovers_and_invokes_exactly_four_stdio_tools_through_agent_client() {
+async fn discovers_and_invokes_stdio_tools_through_agent_client() {
     let fixture = IpcFixture::new();
     let captured = Arc::new(Mutex::new(Vec::new()));
     let server = fixture
@@ -171,6 +173,30 @@ async fn discovers_and_invokes_exactly_four_stdio_tools_through_agent_client() {
                         AgentRequestKind::ListDocuments => {
                             Ok(AgentResult::Documents(vec![document_summary("session:7")]))
                         }
+                        AgentRequestKind::ListWorkspace => {
+                            Ok(AgentResult::Workspace(AgentWorkspace {
+                                documents: vec![document_summary("session:7")],
+                                folders: vec![AgentFolder {
+                                    path: "C:/notes".into(),
+                                    name: "notes".into(),
+                                    unavailable: false,
+                                }],
+                            }))
+                        }
+                        AgentRequestKind::ReadDocument {
+                            view: Some(AgentReadView::Outline),
+                            ..
+                        } => Ok(AgentResult::Excerpt(AgentDocumentExcerpt {
+                            id: "doc-1".into(),
+                            live_revision: "session:7".into(),
+                            excerpt: AgentExcerpt::Outline {
+                                headings: vec![AgentHeading {
+                                    id: 3,
+                                    level: 1,
+                                    text: "Title".into(),
+                                }],
+                            },
+                        })),
                         AgentRequestKind::ReadDocument { .. } => {
                             Ok(AgentResult::Document(AgentDocumentSnapshot {
                                 summary: document_summary("session:7"),
@@ -181,6 +207,12 @@ async fn discovers_and_invokes_exactly_four_stdio_tools_through_agent_client() {
                         AgentRequestKind::ReplaceDocument { .. }
                         | AgentRequestKind::SaveDocument { .. } => {
                             Ok(AgentResult::Mutation(document_summary("session:8")))
+                        }
+                        AgentRequestKind::ProposeSectionEdit { .. } => {
+                            Ok(AgentResult::Proposal(AgentEditProposal {
+                                proposal_id: "suggestion-1".into(),
+                                status: AgentProposalStatus::PendingReview,
+                            }))
                         }
                         other => panic!("unexpected Agent request: {other:?}"),
                     }
@@ -198,34 +230,55 @@ async fn discovers_and_invokes_exactly_four_stdio_tools_through_agent_client() {
         "params": {}
     }));
     let listed = mcp.receive();
-    let listed_tool_names: Vec<_> = listed["result"]["tools"]
-        .as_array()
-        .unwrap()
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let listed_tool_names: BTreeSet<_> = tools
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
     assert_eq!(
         listed_tool_names,
-        [
+        BTreeSet::from([
             "mora_list_documents",
+            "mora_list_workspace",
             "mora_read_document",
+            "mora_propose_section_edit",
             "mora_replace_document",
             "mora_save_document",
-        ]
+        ])
     );
-    assert_input_schema(&listed["result"]["tools"][0], &[]);
-    assert_input_schema(&listed["result"]["tools"][1], &["document_id"]);
+    let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap();
+    assert_input_schema(tool("mora_list_documents"), &[]);
+    assert_input_schema(tool("mora_list_workspace"), &[]);
+    let read_schema = &tool("mora_read_document")["inputSchema"];
+    assert_eq!(read_schema["required"], json!(["document_id"]));
+    assert!(read_schema["properties"]["view"].is_object());
+    assert_eq!(
+        tool("mora_read_document")["annotations"]["readOnlyHint"],
+        true
+    );
+    assert_eq!(
+        tool("mora_replace_document")["annotations"]["destructiveHint"],
+        true
+    );
+    assert_eq!(
+        tool("mora_propose_section_edit")["annotations"]["destructiveHint"],
+        false
+    );
     assert_input_schema(
-        &listed["result"]["tools"][2],
+        tool("mora_replace_document"),
         &["document_id", "base_live_revision", "content"],
     );
     assert_input_schema(
-        &listed["result"]["tools"][3],
+        tool("mora_save_document"),
         &["document_id", "base_live_revision"],
     );
 
     let list = mcp.call_tool(3, "mora_list_documents", json!({}));
     assert_eq!(tool_text_json(&list)[0]["id"], "doc-1");
+    assert_eq!(
+        list["result"]["structuredContent"]["documents"][0]["active"],
+        true
+    );
     let read = mcp.call_tool(4, "mora_read_document", json!({ "document_id": "doc-1" }));
     assert_eq!(
         tool_text_json(&read)["content"],
@@ -251,11 +304,35 @@ async fn discovers_and_invokes_exactly_four_stdio_tools_through_agent_client() {
     );
     assert_eq!(tool_text_json(&save)["liveRevision"], "session:8");
 
+    let workspace = mcp.call_tool(7, "mora_list_workspace", json!({}));
+    assert_eq!(tool_text_json(&workspace)["folders"][0]["path"], "C:/notes");
+    let outline = mcp.call_tool(
+        8,
+        "mora_read_document",
+        json!({ "document_id": "doc-1", "view": "outline" }),
+    );
+    assert_eq!(tool_text_json(&outline)["headings"][0]["id"], 3);
+    let missing_revision = mcp.call_tool(
+        9,
+        "mora_read_document",
+        json!({ "document_id": "doc-1", "view": "section", "section_id": 3 }),
+    );
+    assert_eq!(missing_revision["error"]["code"], -32602);
+    let proposal = mcp.call_tool(
+        10,
+        "mora_propose_section_edit",
+        json!({
+            "document_id": "doc-1", "base_live_revision": "session:7", "section_id": 3,
+            "edit": { "operation": "replace", "oldText": "Old", "newText": "New" }
+        }),
+    );
+    assert_eq!(tool_text_json(&proposal)["status"], "pendingReview");
+
     let captured = captured.lock().unwrap();
     assert!(matches!(captured[0], AgentRequestKind::ListDocuments));
     assert!(matches!(
         &captured[1],
-        AgentRequestKind::ReadDocument { document_id } if document_id == "doc-1"
+        AgentRequestKind::ReadDocument { document_id, view: None, .. } if document_id == "doc-1"
     ));
     let AgentRequestKind::ReplaceDocument {
         document_id,
@@ -274,6 +351,19 @@ async fn discovers_and_invokes_exactly_four_stdio_tools_through_agent_client() {
             document_id,
             base_live_revision,
         } if document_id == "doc-1" && base_live_revision == "session:8"
+    ));
+    assert!(matches!(captured[4], AgentRequestKind::ListWorkspace));
+    assert!(matches!(
+        captured[5],
+        AgentRequestKind::ReadDocument {
+            view: Some(AgentReadView::Outline),
+            ..
+        }
+    ));
+    assert!(matches!(
+        &captured[6],
+        AgentRequestKind::ProposeSectionEdit { section_id: 3, edit: AgentSectionEdit::Replace { old_text, new_text }, .. }
+            if old_text == "Old" && new_text == "New"
     ));
     drop(captured);
 
@@ -528,6 +618,7 @@ fn document_summary(live_revision: &str) -> AgentDocumentSummary {
         id: "doc-1".into(),
         path: Some("C:/notes/fixture.mdx".into()),
         title: "Fixture".into(),
+        active: true,
         dirty: true,
         conflict: false,
         unavailable: false,
