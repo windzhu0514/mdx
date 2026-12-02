@@ -66,6 +66,10 @@ describe("UpdateDialog", () => {
 
         const dialog = mounted.host.querySelector('[role="dialog"]');
         expect(dialog?.getAttribute("aria-labelledby")).toBe("update-dialog-title");
+        expect(dialog?.querySelector(".update-dialog-brand")?.textContent?.trim()).toBe(
+            "墨笺",
+        );
+        expect(dialog?.textContent).not.toContain("墨笺 更新");
         expect(dialog?.textContent).toContain("发现新版本");
         expect(dialog?.textContent).toContain("0.2.0");
         expect(dialog?.textContent).toContain("2026-08-22");
@@ -117,5 +121,49 @@ describe("UpdateDialog", () => {
             ?.dispatchEvent(new Event("cancel", { cancelable: true }));
         expect(mounted.events).toEqual([]);
         expect(mounted.host.textContent).toContain("正在安装更新…");
+    });
+
+    it("renders Markdown release notes cleanly without HTML injection", async () => {
+        const notes = [
+            "## Mora 0.2.0",
+            "",
+            "### 新增与改进",
+            "",
+            "- 控制台程序更名为 `mora-cli`。",
+            "- 查看 [发布说明](https://github.com/windzhu0514/mdx/releases) 或 [危险链接](javascript:alert(1))。",
+            "",
+            "```bash",
+            'xattr -dr com.apple.quarantine "/Applications/Mora.app"',
+            "```",
+            "",
+            "**Full Changelog**: [v0.1.0...v0.2.0](https://github.com/windzhu0514/mdx)",
+            "",
+            "<div>原始标签保持转义</div>",
+        ].join("\n");
+
+        const mounted = mountDialog("available", { notes });
+        await nextTick();
+
+        const container = mounted.host.querySelector(".update-notes");
+        expect(container).not.toBeNull();
+        expect(container?.querySelector("h3")?.textContent).toBe("Mora 0.2.0");
+        expect(container?.querySelector("h4")?.textContent).toBe("新增与改进");
+        expect(container?.querySelectorAll("ul > li")).toHaveLength(2);
+        expect(container?.querySelector("li code")?.textContent).toBe("mora-cli");
+        expect(container?.querySelector("pre > code")?.textContent).toContain(
+            'xattr -dr com.apple.quarantine "/Applications/Mora.app"',
+        );
+        expect(container?.querySelector("strong")?.textContent).toBe("Full Changelog");
+        expect(container?.querySelector(".update-notes-link")?.textContent).toBe(
+            "发布说明",
+        );
+        expect(
+            container?.querySelector(".update-notes-link")?.getAttribute("title"),
+        ).toBe("https://github.com/windzhu0514/mdx/releases");
+        expect(container?.querySelector("a")).toBeNull();
+        expect(container?.querySelector("script")).toBeNull();
+        expect(container?.querySelector("div")).toBeNull();
+        expect(container?.textContent).toContain("[危险链接](javascript:alert(1))");
+        expect(container?.textContent).toContain("<div>原始标签保持转义</div>");
     });
 });

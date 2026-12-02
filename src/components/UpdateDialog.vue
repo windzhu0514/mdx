@@ -1,9 +1,18 @@
 <script setup lang="ts">
-import { t } from "../i18n";
+import { appName, t } from "../i18n";
 
-import { computed, nextTick, ref, watch } from "vue";
+import {
+    computed,
+    Fragment,
+    h,
+    nextTick,
+    ref,
+    watch,
+    type FunctionalComponent,
+} from "vue";
 
 import type { AppUpdatePhase } from "../composables/useAppUpdater";
+import { parseReleaseNotes, type ReleaseNoteInline } from "../utils/releaseNotes";
 
 const props = defineProps<{
     open: boolean;
@@ -25,6 +34,7 @@ const emit = defineEmits<{
 
 const dialog = ref<HTMLDialogElement | null>(null);
 const blocksClose = computed(() => ["downloading", "installing"].includes(props.phase));
+const noteBlocks = computed(() => parseReleaseNotes(props.notes));
 const percent = computed(() => {
     if (!props.totalBytes || props.totalBytes <= 0) return null;
     return Math.min(100, (props.downloadedBytes / props.totalBytes) * 100);
@@ -56,6 +66,50 @@ function handleCancel(event: Event) {
     requestClose();
 }
 
+function headingTag(level: number): "h3" | "h4" | "h5" {
+    if (level <= 2) return "h3";
+    if (level === 3) return "h4";
+    return "h5";
+}
+
+const NoteInlines: FunctionalComponent<{ items: ReleaseNoteInline[] }> = ({ items }) =>
+    h(
+        Fragment,
+        null,
+        items.map((item, index) => {
+            switch (item.type) {
+                case "code":
+                    return h("code", { key: index }, item.text);
+                case "strong":
+                    return h("strong", { key: index }, item.text);
+                case "em":
+                    return h("em", { key: index }, item.text);
+                case "link":
+                    return h(
+                        "span",
+                        { key: index, class: "update-notes-link", title: item.href },
+                        item.text,
+                    );
+                case "text":
+                    return item.text;
+            }
+        }),
+    );
+
+const NoteLines: FunctionalComponent<{ lines: ReleaseNoteInline[][] }> = ({ lines }) =>
+    h(
+        Fragment,
+        null,
+        lines.flatMap((line, index) =>
+            index > 0
+                ? [
+                      h("br", { key: `br-${index}` }),
+                      h(NoteInlines, { key: `line-${index}`, items: line }),
+                  ]
+                : [h(NoteInlines, { key: `line-${index}`, items: line })],
+        ),
+    );
+
 function formatBytes(bytes: number) {
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -75,7 +129,7 @@ function formatBytes(bytes: number) {
         <template v-if="open">
             <header class="update-dialog-header">
                 <div>
-                    <p class="panel-eyebrow">{{ t("墨笺 更新", "Mora updates") }}</p>
+                    <p class="panel-eyebrow update-dialog-brand">{{ appName }}</p>
                     <h2 id="update-dialog-title">
                         {{
                             phase === "error" && !version
@@ -100,7 +154,36 @@ function formatBytes(bytes: number) {
                 <time v-if="date" :datetime="date">{{ date.slice(0, 10) }}</time>
             </div>
 
-            <p v-if="notes" class="update-notes">{{ notes }}</p>
+            <div v-if="noteBlocks.length > 0" class="update-notes">
+                <template v-for="(block, blockIndex) in noteBlocks" :key="blockIndex">
+                    <component
+                        :is="headingTag(block.level)"
+                        v-if="block.type === 'heading'"
+                    >
+                        <NoteInlines :items="block.inlines" />
+                    </component>
+                    <p v-else-if="block.type === 'paragraph'">
+                        <NoteLines :lines="block.lines" />
+                    </p>
+                    <component
+                        :is="block.ordered ? 'ol' : 'ul'"
+                        v-else-if="block.type === 'list'"
+                    >
+                        <li v-for="(item, itemIndex) in block.items" :key="itemIndex">
+                            <NoteInlines :items="item" />
+                        </li>
+                    </component>
+                    <pre
+                        v-else-if="block.type === 'code'"
+                    ><code>{{ block.text }}</code></pre>
+                    <blockquote v-else-if="block.type === 'blockquote'">
+                        <p>
+                            <NoteLines :lines="block.lines" />
+                        </p>
+                    </blockquote>
+                    <hr v-else-if="block.type === 'rule'" />
+                </template>
+            </div>
 
             <section v-if="phase === 'downloading'" class="update-progress">
                 <div class="update-progress-label">
