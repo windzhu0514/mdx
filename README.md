@@ -4,9 +4,9 @@
 
 墨笺（Mora）是一款本地优先的桌面笔记软件，支持标准 Markdown 文件与单文件 MDXNote 笔记。既可以直接编辑 `.md`，也可以将正文、图片和附件封装在一个 `.mdx` 文件中，便于独立保存和传递。
 
-> **当前源码版本：** `0.2.0`。已公开版本及安装包以 [GitHub Releases](https://github.com/windzhu0514/mdx/releases) 为准。
+> **当前源码版本：** `0.2.1`。已公开版本及安装包以 [GitHub Releases](https://github.com/windzhu0514/mdx/releases) 为准。
 
-当前正式版本：[Mora 0.2.0](https://github.com/windzhu0514/mdx/releases/tag/app-v0.2.0)。
+当前正式版本：[Mora 0.2.1](https://github.com/windzhu0514/mdx/releases/tag/app-v0.2.1)。
 
 ## 界面语言与名称
 

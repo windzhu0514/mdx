@@ -6,8 +6,8 @@ It is not a binary inclusion audit or a legal compliance determination.
 Mora's MIT license does not replace any third-party component or font license.
 MPL-2.0 source packages are available at the exact-version Source archive URLs listed below.
 Standard-license supplements are identified separately from upstream license files.
-package-lock.json SHA-256: 8c8c08a4d60ae1622f3a3eb61f0072cce2596f3f3d7bfa16399af9bfbdc5aaac
-Cargo.lock SHA-256: 072f5925c72f9d50cb3cd2e0a00ceafa0dcb201f6199846d71bc00734e8f34d8
+package-lock.json SHA-256: 660e23f8d4a88b82684a6707b6cf9d6bbae8dc7b720ecac27b4e5675020fea13
+Cargo.lock SHA-256: b827550daca7333da25d090e6999d6d3f3892f5e6e4080fcbe3ea3d850bec538
 Supplement index SHA-256: 6ea5bbefb244a3520383244127b2186b57c4326726515df543c375c39619a8f2
 
 font: Bundled public/fonts
