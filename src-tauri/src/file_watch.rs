@@ -214,6 +214,7 @@ struct MailboxState {
     controls: VecDeque<ControlMessage>,
     stable: VecDeque<StableMessage>,
     notify_paths: HashSet<PathBuf>,
+    runtime_error_paths: HashSet<PathBuf>,
     notify_rescan: bool,
     max_notify_paths: usize,
 }
@@ -225,6 +226,7 @@ struct MailboxReceiver {
 
 struct NotifyBatch {
     paths: Vec<PathBuf>,
+    runtime_error_paths: Vec<PathBuf>,
     rescan_all: bool,
     runtime_failure: bool,
 }
@@ -270,6 +272,7 @@ impl SupervisorMailbox {
                 controls: VecDeque::new(),
                 stable: VecDeque::new(),
                 notify_paths: HashSet::new(),
+                runtime_error_paths: HashSet::new(),
                 notify_rescan: false,
                 max_notify_paths,
             }),
@@ -310,12 +313,39 @@ impl SupervisorMailbox {
     }
 
     fn record_notify(&self, event: notify::Result<Event>) {
-        let Ok(event) = event else {
-            self.shared
-                .pending_runtime_failure
-                .store(true, Ordering::Release);
-            self.wake();
-            return;
+        let event = match event {
+            Ok(event) => event,
+            Err(error) => {
+                if error.paths.is_empty() {
+                    self.shared
+                        .pending_runtime_failure
+                        .store(true, Ordering::Release);
+                } else {
+                    match self.shared.state.try_lock() {
+                        Ok(mut state) => {
+                            for path in error.paths {
+                                if state.runtime_error_paths.len() >= state.max_notify_paths
+                                    && !state.runtime_error_paths.contains(&path)
+                                {
+                                    state.runtime_error_paths.clear();
+                                    self.shared
+                                        .pending_runtime_failure
+                                        .store(true, Ordering::Release);
+                                    break;
+                                }
+                                state.runtime_error_paths.insert(path);
+                            }
+                        }
+                        Err(_) => {
+                            self.shared
+                                .pending_runtime_failure
+                                .store(true, Ordering::Release);
+                        }
+                    }
+                }
+                self.wake();
+                return;
+            }
         };
         if event.need_rescan() {
             self.shared.overflow_rescan.store(true, Ordering::Release);
@@ -364,11 +394,21 @@ impl MailboxReceiver {
             .swap(false, Ordering::AcqRel);
         if runtime_failure {
             state.notify_paths.clear();
+            state.runtime_error_paths.clear();
             state.notify_rescan = false;
             return Some(SupervisorInput::Notify(NotifyBatch {
                 paths: Vec::new(),
+                runtime_error_paths: Vec::new(),
                 rescan_all: true,
                 runtime_failure: true,
+            }));
+        }
+        if !state.runtime_error_paths.is_empty() {
+            return Some(SupervisorInput::Notify(NotifyBatch {
+                paths: Vec::new(),
+                runtime_error_paths: state.runtime_error_paths.drain().collect(),
+                rescan_all: false,
+                runtime_failure: false,
             }));
         }
         if let Some(message) = state.stable.pop_front() {
@@ -383,6 +423,7 @@ impl MailboxReceiver {
         }
         Some(SupervisorInput::Notify(NotifyBatch {
             paths: state.notify_paths.drain().collect(),
+            runtime_error_paths: Vec::new(),
             rescan_all: std::mem::take(&mut state.notify_rescan),
             runtime_failure,
         }))
@@ -705,17 +746,25 @@ impl WatchBackend for ActiveWatcher {
     fn watch(&mut self, path: &Path) -> Result<(), String> {
         match self {
             Self::Native(watcher) => watcher.watch(path, RecursiveMode::NonRecursive),
-            Self::Poll(watcher) => watcher.watch(path, RecursiveMode::NonRecursive),
+            Self::Poll(watcher) => {
+                // PollWatcher::watch always returns Ok even on missing/unreadable dirs, emitting an async Err instead.
+                std::fs::read_dir(path).map_err(|error| error.to_string())?;
+                watcher.watch(path, RecursiveMode::NonRecursive)
+            }
         }
         .map_err(|error| error.to_string())
     }
 
     fn unwatch(&mut self, path: &Path) -> Result<(), String> {
-        match self {
+        let result = match self {
             Self::Native(watcher) => watcher.unwatch(path),
             Self::Poll(watcher) => watcher.unwatch(path),
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) if matches!(error.kind, notify::ErrorKind::WatchNotFound) => Ok(()),
+            Err(error) => Err(error.to_string()),
         }
-        .map_err(|error| error.to_string())
     }
 }
 
@@ -772,7 +821,13 @@ fn run_supervisor(
                     watched.suppressor.cancel(&path)
                 }
                 SupervisorInput::Notify(batch) => {
-                    if batch.runtime_failure {
+                    let runtime_failure = batch.runtime_failure
+                        || batch.runtime_error_paths.iter().any(|path| {
+                            let key = path_key(path);
+                            watched.targets.contains_key(&key)
+                                || desired_parents.contains_key(&key)
+                        });
+                    if runtime_failure {
                         let previous_mode = watcher.as_ref().map(|watcher| watcher.mode());
                         drop(watcher.take());
                         registered_parents.clear();
@@ -793,7 +848,7 @@ fn run_supervisor(
                             }
                         };
                     }
-                    let keys = if batch.rescan_all {
+                    let keys = if batch.rescan_all || runtime_failure {
                         watched.targets.keys().cloned().collect()
                     } else {
                         matching_target_paths(&batch.paths, &watched.targets)
@@ -992,6 +1047,10 @@ fn normalized_targets(paths: Vec<String>) -> Result<HashMap<String, WatchedTarge
         let parent = target
             .parent()
             .ok_or_else(|| "文件没有可监视的父目录。".to_string())?;
+        // Skip documents whose parent folder no longer exists so stale session entries never break active watches.
+        if !parent.is_dir() {
+            continue;
+        }
         let parent_key = path_identity(parent)?;
         targets.insert(
             key,
@@ -1627,5 +1686,80 @@ mod tests {
             .count();
         assert_eq!(native_watch_calls, 2);
         watch.shutdown_now();
+    }
+
+    #[test]
+    fn missing_parent_directory_does_not_disable_watching_existing_documents() {
+        let root = tempdir().unwrap();
+        let existing = root.path().join("valid.md");
+        std::fs::write(&existing, "# Initial").unwrap();
+        let missing_dir = root.path().join("deleted-folder");
+        let stale = missing_dir.join("stale.md");
+        let (status_tx, status_rx) = mpsc::channel();
+        let watch = DocumentWatchState::with_runtime(
+            |_| {},
+            move |status| {
+                status_tx.send(status).unwrap();
+            },
+            Arc::new(NotifyWatcherFactory),
+        );
+
+        watch
+            .set_paths(vec![
+                stale.to_string_lossy().into_owned(),
+                existing.to_string_lossy().into_owned(),
+            ])
+            .unwrap();
+
+        let status = receive_status(&status_rx, FileWatchState::Active);
+        assert!(status.message.is_none());
+        thread::sleep(Duration::from_millis(150));
+        while let Ok(next) = status_rx.try_recv() {
+            assert_eq!(next.state, FileWatchState::Active);
+        }
+        watch.shutdown_now();
+    }
+
+    #[test]
+    fn poll_watcher_ignores_io_errors_for_unrelated_sibling_paths() {
+        let root = tempdir().unwrap();
+        let watched_file = root.path().join("note.md");
+        let unrelated_sibling = root.path().join("System Volume Information");
+        let factory = FakeWatcherFactory::default();
+        factory.fail_native_create.store(true, Ordering::Release);
+        let (watch, statuses) = state_receiver(factory);
+        receive_status(&statuses, FileWatchState::Degraded);
+
+        watch
+            .set_paths(vec![watched_file.to_string_lossy().into_owned()])
+            .unwrap();
+        receive_status(&statuses, FileWatchState::Degraded);
+        while statuses.try_recv().is_ok() {}
+
+        watch.mailbox.record_notify(Err(notify::Error::io(
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "access denied"),
+        )
+        .add_path(unrelated_sibling)));
+        thread::sleep(Duration::from_millis(150));
+        assert!(statuses.try_recv().is_err());
+
+        watch.mailbox.record_notify(Err(notify::Error::io(
+            std::io::Error::new(std::io::ErrorKind::NotFound, "parent gone"),
+        )
+        .add_path(root.path().to_path_buf())));
+        receive_status(&statuses, FileWatchState::Disabled);
+        watch.shutdown_now();
+    }
+
+    #[test]
+    fn poll_watcher_rejects_missing_directory_and_ignores_missing_unwatch() {
+        let root = tempdir().unwrap();
+        let missing_dir = root.path().join("does-not-exist");
+        let (mailbox, _receiver) = SupervisorMailbox::new(4);
+        let factory = NotifyWatcherFactory;
+        let mut watcher = factory.create(WatcherMode::Poll, mailbox).unwrap();
+
+        assert!(watcher.watch(&missing_dir).is_err());
+        assert!(watcher.unwatch(&missing_dir).is_ok());
     }
 }
